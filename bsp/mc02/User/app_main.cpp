@@ -22,8 +22,8 @@
 using namespace LibXR;
 
 /* User Code Begin 1 */
+#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 
 #include <string_view>
 
@@ -171,20 +171,22 @@ int DjiRun(Send0Context* ctx, int cur, int ms, int esc_id) {
   return 0;
 }
 
-// m3508 <电流> <毫秒>：C620 + M3508，电调 ID 固定为 2，限幅 |电流|<=1000、时间<=2000ms。
+// m3508 <电流> <毫秒> [电调ID]：M3508 配 C620 或大疆协议兼容电调（如 P630），
+// 电调 ID 缺省为 2，限幅 |电流|<=1000、时间<=2000ms。
 int M3508Command(Send0Context* ctx, int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 3) {
-    STDIO::Printf<"用法: m3508 <电流 -1000..1000> <时间ms 1..2000>   (电调ID固定为2)\r\n">();
+    STDIO::Printf<"用法: m3508 <电流 -1000..1000> <时间ms 1..2000> [电调ID 1..4, 缺省2]\r\n">();
     return 1;
   }
   int cur = std::atoi(argv[1]);
   int ms = std::atoi(argv[2]);
-  if (cur < -1000 || cur > 1000 || ms < 1 || ms > 2000) {
+  int esc_id = argc >= 4 ? std::atoi(argv[3]) : 2;
+  if (cur < -1000 || cur > 1000 || ms < 1 || ms > 2000 || esc_id < 1 || esc_id > 4) {
     STDIO::Printf<"参数越界\r\n">();
     return 1;
   }
-  return DjiRun(ctx, cur, ms, 2);
+  return DjiRun(ctx, cur, ms, esc_id);
 }
 
 // m2006 <电调ID 1..4> <电流> <毫秒>：C610 + M2006，电调 ID 必须显式给出，
@@ -203,6 +205,219 @@ int M2006Command(Send0Context* ctx, int argc, char** argv) {
     return 1;
   }
   return DjiRun(ctx, cur, ms, esc_id);
+}
+
+// fric <转速1> <转速2> <秒>：摩擦轮，电调 ID 1 和 2（FDCAN1，0x200 帧槽 1、2），用反馈转速做 PI 闭环。
+// 转速为电机转子 rpm，限 |转速|<=6000，电流指令限 ±4000（约 4.9 A），总时间 1..60 秒（含 1.5 秒线性升速、0.8 秒降速）。
+// 保护：任一电调反馈 100ms 不更新、升速 0.8 秒后转向与目标相反且 >300rpm、
+// 转速超过目标的 1.3 倍加 300rpm、反馈温度 >75°C，都立即回零。结束后连发 20 帧零电流。
+// 电流指令/转矩电流原始值（16384 对应 20 A）转成带符号的安培字符串，如 "-4.88"。
+void FmtAmp(char* buf, std::size_t n, int raw) {
+  const int centi = static_cast<int>(static_cast<std::int64_t>(raw) * 2000 / 16384);
+  const int a = centi < 0 ? -centi : centi;
+  std::snprintf(buf, n, "%s%d.%02d", centi < 0 ? "-" : "", a / 100, a % 100);
+}
+
+bool SendDji200Two(LibXR::CAN* can, int16_t c1, int16_t c2) {
+  LibXR::CAN::ClassicPack pack{};
+  pack.id = 0x200;
+  pack.type = LibXR::CAN::Type::STANDARD;
+  pack.dlc = 8;
+  for (auto& byte : pack.data) byte = 0;
+  pack.data[0] = static_cast<uint8_t>(static_cast<uint16_t>(c1) >> 8);
+  pack.data[1] = static_cast<uint8_t>(static_cast<uint16_t>(c1) & 0xFF);
+  pack.data[2] = static_cast<uint8_t>(static_cast<uint16_t>(c2) >> 8);
+  pack.data[3] = static_cast<uint8_t>(static_cast<uint16_t>(c2) & 0xFF);
+  return can->AddMessage(pack) == LibXR::ErrorCode::OK;
+}
+
+bool ReadDjiRpm(int esc_id, int& rpm, std::uint32_t& count, int* temp = nullptr, int* tq = nullptr) {
+  for (std::size_t i = 0; i < g_can_monitor.Used(0); ++i) {
+    drivers::CanFrameRecord r;
+    if (g_can_monitor.Snapshot(0, i, r) && !r.extended && r.id == static_cast<uint32_t>(0x200 + esc_id)) {
+      rpm = static_cast<int16_t>((r.data[2] << 8) | r.data[3]);
+      count = r.count;
+      if (temp != nullptr) *temp = r.data[6];
+      if (tq != nullptr) *tq = static_cast<int16_t>((r.data[4] << 8) | r.data[5]);
+      return true;
+    }
+  }
+  return false;
+}
+
+int FricCommand(Send0Context* ctx, int argc, char** argv) {
+  using LibXR::STDIO;
+  if (argc != 4) {
+    STDIO::Printf<"用法: fric <转速1 -6000..6000> <转速2 -6000..6000> <秒 1..60>   (电调ID 1、2)\r\n">();
+    return 1;
+  }
+  const int tgt[2] = {std::atoi(argv[1]), std::atoi(argv[2])};
+  const int secs = std::atoi(argv[3]);
+  if (tgt[0] < -6000 || tgt[0] > 6000 || tgt[1] < -6000 || tgt[1] > 6000 || secs < 1 || secs > 60) {
+    STDIO::Printf<"参数越界\r\n">();
+    return 1;
+  }
+  // 按 fricramp 开环斜坡实测整定：起转电流约 3300(电调1)/4900(电调2)，需要大电流越过静摩擦。
+  // 速度 PI：Kp 6 电流指令/rpm，Ki 0.01/ms，积分限 10000，输出满量程 16384；目标转速 1.0 秒线性升速。
+  constexpr float kKp = 6.0f;
+  constexpr float kKi = 0.01f;
+  constexpr float kIntMax = 10000.0f;
+  constexpr int kOutMax = 16384;
+  constexpr int kRampUp = 1000, kRampDown = 800;
+  LibXR::CAN* can = ctx->can[0];
+  g_can_monitor.Reset();
+  int rpm[2] = {0, 0};
+  int temp[2] = {0, 0};
+  std::uint32_t cnt[2] = {0, 0}, cnt_prev[2] = {0, 0}, last_new[2] = {0, 0};
+  LibXR::Thread::Sleep(200);
+  for (int k = 0; k < 2; ++k) {
+    if (!ReadDjiRpm(k + 1, rpm[k], cnt[k])) {
+      STDIO::Printf<"电调ID %d 无反馈，不执行\r\n">(k + 1);
+      return 1;
+    }
+    if (rpm[k] > 50 || rpm[k] < -50) {
+      STDIO::Printf<"电调ID %d 起始转速 %d rpm 不为零，不执行\r\n">(k + 1, rpm[k]);
+      return 1;
+    }
+    cnt_prev[k] = cnt[k];
+  }
+  float integ[2] = {0.0f, 0.0f};
+  int cmd[2] = {0, 0};
+  int max_abs[2] = {0, 0};
+  const char* reason = "正常结束";
+  bool aborted = false;
+  const std::uint32_t t0 = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+  last_new[0] = last_new[1] = t0;
+  const int total = secs * 1000 + kRampDown;
+  for (int t = 0; t < total; ++t) {
+    const std::uint32_t now = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+    float scale;
+    if (t < secs * 1000) {
+      scale = t < kRampUp ? static_cast<float>(t) / kRampUp : 1.0f;
+    } else {
+      scale = 1.0f - static_cast<float>(t - secs * 1000) / kRampDown;
+    }
+    for (int k = 0; k < 2; ++k) {
+      ReadDjiRpm(k + 1, rpm[k], cnt[k], &temp[k]);
+      if (cnt[k] != cnt_prev[k]) {
+        cnt_prev[k] = cnt[k];
+        last_new[k] = now;
+      }
+      const int a = rpm[k] < 0 ? -rpm[k] : rpm[k];
+      if (a > max_abs[k]) max_abs[k] = a;
+      const float target = static_cast<float>(tgt[k]) * scale;
+      const float err = target - static_cast<float>(rpm[k]);
+      integ[k] += kKi * err;
+      if (integ[k] > kIntMax) integ[k] = kIntMax;
+      if (integ[k] < -kIntMax) integ[k] = -kIntMax;
+      int out = static_cast<int>(kKp * err + integ[k]);
+      if (out > kOutMax) out = kOutMax;
+      if (out < -kOutMax) out = -kOutMax;
+      cmd[k] = out;
+      const int at = tgt[k] < 0 ? -tgt[k] : tgt[k];
+      if (now - last_new[k] > 100) { reason = "反馈丢失"; aborted = true; }
+      else if (temp[k] > 75) { reason = "电调温度过高"; aborted = true; }
+      else if (t > 800 && t < secs * 1000 && tgt[k] != 0 && (rpm[k] * tgt[k] < 0) && a > 300) { reason = "转向与目标相反"; aborted = true; }
+      else if (a > at * 13 / 10 + 300) { reason = "转速超限"; aborted = true; }
+      else if (t > 2500 && t < secs * 1000 && at > 500 && a < 150 && (cmd[k] >= kOutMax || cmd[k] <= -kOutMax)) { reason = "堵转"; aborted = true; }
+    }
+    if (aborted) break;
+    SendDji200Two(can, static_cast<int16_t>(cmd[0]), static_cast<int16_t>(cmd[1]));
+    if (t % 50 == 0) {
+      char a0[12], a1[12];
+      FmtAmp(a0, sizeof(a0), cmd[0]);
+      FmtAmp(a1, sizeof(a1), cmd[1]);
+      STDIO::Printf<"  t=%4dms 电调1 目标 %5d 转速 %5d 电流 %6s A %2d°C | 电调2 目标 %5d 转速 %5d 电流 %6s A %2d°C\r\n">(
+          t, static_cast<int>(tgt[0] * scale), rpm[0], a0, temp[0], static_cast<int>(tgt[1] * scale), rpm[1], a1, temp[1]);
+    }
+    LibXR::Thread::Sleep(1);
+  }
+  for (int t = 0; t < 20; ++t) {
+    SendDji200Two(can, 0, 0);
+    LibXR::Thread::Sleep(1);
+  }
+  STDIO::Printf<"结束: %s, 期间最大|转速| 电调1 %d  电调2 %d rpm, 已回零\r\n">(reason, max_abs[0], max_abs[1]);
+  return 0;
+}
+
+// fricramp <电调ID 1|2> <电流上限 -16384..16384> <升流秒 2..20> <停止转速 rpm 200..6000>
+// 开环电流斜坡：单个电调，电流指令从 0 线性升到上限，每 100 ms 打印转速、电调回报的转矩电流和温度。
+// 找出起转电流和 转速/电流 增益，用来整定速度环。停止条件：转速达到停止转速、温度 >=65°C、
+// 反馈 100 ms 不更新、到达上限后保持 1 秒。结束后连发 20 帧零电流。
+int FricRampCommand(Send0Context* ctx, int argc, char** argv) {
+  using LibXR::STDIO;
+  if (argc != 5) {
+    STDIO::Printf<"用法: fricramp <电调ID 1|2> <电流上限 -16384..16384> <升流秒 2..20> <停止转速 200..6000>\r\n">();
+    return 1;
+  }
+  const int id = std::atoi(argv[1]);
+  const int ceil_cmd = std::atoi(argv[2]);
+  const int ramp_s = std::atoi(argv[3]);
+  const int stop_rpm = std::atoi(argv[4]);
+  if ((id != 1 && id != 2) || ceil_cmd < -16384 || ceil_cmd > 16384 || ceil_cmd == 0 || ramp_s < 2 || ramp_s > 20 ||
+      stop_rpm < 200 || stop_rpm > 6000) {
+    STDIO::Printf<"参数越界\r\n">();
+    return 1;
+  }
+  LibXR::CAN* can = ctx->can[0];
+  g_can_monitor.Reset();
+  LibXR::Thread::Sleep(200);
+  int rpm = 0, temp = 0, tq = 0;
+  std::uint32_t cnt = 0, cnt_prev = 0;
+  if (!ReadDjiRpm(id, rpm, cnt, &temp, &tq)) {
+    STDIO::Printf<"电调ID %d 无反馈，不执行\r\n">(id);
+    return 1;
+  }
+  if (rpm > 50 || rpm < -50) {
+    STDIO::Printf<"电调ID %d 起始转速 %d rpm 不为零，不执行\r\n">(id, rpm);
+    return 1;
+  }
+  cnt_prev = cnt;
+  const int sgn = ceil_cmd < 0 ? -1 : 1;
+  const int mag = ceil_cmd < 0 ? -ceil_cmd : ceil_cmd;
+  const int ramp_ms = ramp_s * 1000;
+  int max_abs = 0, cmd = 0, hold_ms = 0, breakaway = 0;
+  const char* reason = "到达上限并保持 1 秒";
+  const std::uint32_t t0 = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+  std::uint32_t last_new = t0;
+  for (int t = 0;; ++t) {
+    const std::uint32_t now = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+    ReadDjiRpm(id, rpm, cnt, &temp, &tq);
+    if (cnt != cnt_prev) {
+      cnt_prev = cnt;
+      last_new = now;
+    }
+    const int a = rpm < 0 ? -rpm : rpm;
+    if (a > max_abs) max_abs = a;
+    if (breakaway == 0 && a > 100) breakaway = cmd;
+    if (now - last_new > 100) { reason = "反馈丢失"; break; }
+    if (temp >= 65) { reason = "电调温度达到 65°C"; break; }
+    if (a >= stop_rpm) { reason = "转速达到停止转速"; break; }
+    if (t >= ramp_ms) {
+      if (++hold_ms > 1000) break;
+      cmd = mag * sgn;
+    } else {
+      cmd = static_cast<int>(static_cast<std::int64_t>(mag) * t / ramp_ms) * sgn;
+    }
+    int16_t c1 = id == 1 ? static_cast<int16_t>(cmd) : 0;
+    int16_t c2 = id == 2 ? static_cast<int16_t>(cmd) : 0;
+    SendDji200Two(can, c1, c2);
+    if (t % 100 == 0) {
+      char ac[12], aq[12];
+      FmtAmp(ac, sizeof(ac), cmd);
+      FmtAmp(aq, sizeof(aq), tq);
+      STDIO::Printf<"  t=%5dms 电流指令 %6s A 转速 %6d 回报转矩电流 %6s A %2d°C\r\n">(t, ac, rpm, aq, temp);
+    }
+    LibXR::Thread::Sleep(1);
+  }
+  for (int t = 0; t < 20; ++t) {
+    SendDji200Two(can, 0, 0);
+    LibXR::Thread::Sleep(1);
+  }
+  char ab[12];
+  FmtAmp(ab, sizeof(ab), breakaway);
+  STDIO::Printf<"结束: %s, 最大|转速| %d rpm, 转速首次超过 100 rpm 时电流指令 %s A, 已回零\r\n">(reason, max_abs, ab);
+  return 0;
 }
 
 // ---- DM4310（MIT 模式），FDCAN1，假定出厂量程 PMAX 12.5 / VMAX 30 / TMAX 10，反馈 ID（Master ID）= 0 ----
@@ -350,6 +565,214 @@ int DmCommand(Send0Context* ctx, int argc, char** argv) {
   STDIO::Printf<"未知子命令\r\n">();
   return 1;
 }
+
+// ---- 小米铁蛋关节电机（传统 MIT 标准帧），FDCAN1，反馈共用 ID 0x006，数据区[0]低 4 位为电机 ID ----
+// mi <id> ping：只发一帧零增益零力矩指令（不使能），取回该电机的反馈，位置同时按 ±12.5 与 ±95.5 两种量程解码。
+int MiHome(Send0Context* ctx, int argc, char** argv);
+
+int MiCommand(Send0Context* ctx, int argc, char** argv) {
+  using LibXR::STDIO;
+  if (argc >= 2 && std::string_view(argv[1]) == "home") return MiHome(ctx, argc, argv);
+  if (argc < 3 || std::string_view(argv[2]) != "ping") {
+    STDIO::Printf<"用法: mi <id 1..15> ping | mi home <kp> <kd> <爬升秒> <保持秒> <id1> <目标1> [<id2> <目标2>]\r\n">();
+    return 1;
+  }
+  const int id = std::atoi(argv[1]);
+  if (id < 1 || id > 15) {
+    STDIO::Printf<"id 越界\r\n">();
+    return 1;
+  }
+  constexpr drivers::MitRange kRangeA{12.5f, 45.0f, 18.0f};
+  constexpr drivers::MitRange kRangeB{95.5f, 45.0f, 18.0f};
+  g_can_monitor.Reset();
+  const drivers::MitCommand zero;  // 位置 0、速度 0、kp 0、kd 0、力矩 0
+  SendStd(ctx->can[0], static_cast<uint32_t>(id), drivers::EncodeCommand(zero, kRangeA));
+  for (int t = 0; t < 100; ++t) {
+    LibXR::Thread::Sleep(2);
+    for (std::size_t i = 0; i < g_can_monitor.Used(0); ++i) {
+      drivers::CanFrameRecord r;
+      if (!g_can_monitor.Snapshot(0, i, r) || r.extended || r.id != 0x006 ||
+          (r.data[0] & 0x0F) != id) {
+        continue;
+      }
+      drivers::CanPayload d;
+      for (int k = 0; k < 8; ++k) d[k] = r.data[k];
+      drivers::MitFeedback a, b;
+      drivers::DecodeFeedback(d, kRangeA, a);
+      drivers::DecodeFeedback(d, kRangeB, b);
+      STDIO::Printf<"电机%d 原始 %02X %02X %02X %02X %02X %02X %02X %02X\r\n">(
+          id, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+      STDIO::Printf<"  状态 0x%X 位置原始 %u  按±12.5: %d mrad  按±95.5: %d mrad\r\n">(
+          static_cast<unsigned>(a.state), static_cast<unsigned>((d[1] << 8) | d[2]),
+          static_cast<int>(a.position * 1000), static_cast<int>(b.position * 1000));
+      STDIO::Printf<"  速度 %d mrad/s  力矩 %d mNm  温度字节 %d / %d\r\n">(
+          static_cast<int>(a.velocity * 1000), static_cast<int>(a.torque * 1000),
+          static_cast<int>(a.mos_temp), static_cast<int>(a.rotor_temp));
+      return 0;
+    }
+  }
+  STDIO::Printf<"电机%d 200ms 内无反馈\r\n">(id);
+  return 1;
+}
+
+// mi home <kp 0..45> <kd 0..2.5> <爬升秒 3..30> <保持秒 0..30> <id1> <目标1> [<id2> <目标2>]
+// 目标为 16 位原始位置计数（中点 32767 即位置 0），与 PMAX 无关；原车复位姿态见 H7 Chassis_Position_Control。
+// 先零增益取当前位置，使能后用 smoothstep 从当前位置走向目标。
+// 保护：目标偏离中点 > 9000、起点距目标 > 9000、反馈 300ms 丢失、跟踪误差 > 1000 计数、
+// |反馈力矩| > 8 N·m（按 TMAX 18 解码）都会中止。结束（含中止）先纯阻尼 1.5s 放下，再零增益并失能。
+int MiHome(Send0Context* ctx, int argc, char** argv) {
+  using LibXR::STDIO;
+  if (argc != 8 && argc != 10) {
+    STDIO::Printf<"用法: mi home <kp 0..45> <kd 0..2.5> <爬升秒 3..30> <保持秒 0..30> <id1> <目标1> [<id2> <目标2>]\r\n">();
+    return 1;
+  }
+  const float kp = std::atof(argv[2]);
+  const float kd = std::atof(argv[3]);
+  const int ramp_s = std::atoi(argv[4]);
+  const int hold_s = std::atoi(argv[5]);
+  int ids[2] = {std::atoi(argv[6]), argc > 8 ? std::atoi(argv[8]) : 0};
+  int tgts[2] = {std::atoi(argv[7]), argc > 8 ? std::atoi(argv[9]) : 0};
+  const int n = argc > 8 ? 2 : 1;
+  if (!(kp >= 0.0f && kp <= 45.0f) || !(kd >= 0.0f && kd <= 2.5f) || ramp_s < 3 || ramp_s > 30 ||
+      hold_s < 0 || hold_s > 30) {
+    STDIO::Printf<"参数越界\r\n">();
+    return 1;
+  }
+  for (int k = 0; k < n; ++k) {
+    if (ids[k] < 1 || ids[k] > 15 || (k == 1 && ids[1] == ids[0])) {
+      STDIO::Printf<"id 无效\r\n">();
+      return 1;
+    }
+  }
+  constexpr drivers::MitRange kRange{12.5f, 45.0f, 18.0f};
+  constexpr int kMaxStart = 18000;
+  constexpr int kMaxTrack = 1800;
+  constexpr int kMaxTorqueMnm = 8000;
+  const drivers::MitCommand zero;
+  const drivers::CanPayload zp = drivers::EncodeCommand(zero, kRange);
+  const int center = (zp[0] << 8) | zp[1];
+  LibXR::CAN* can = ctx->can[0];
+
+  struct M {
+    int id;
+    int start = 0;
+    int fb = 0;
+    uint32_t seen_ms = 0;
+    uint32_t last_count = 0;
+    int tq_raw = 2047;
+    int target = 0;
+  } m[2];
+  for (int k = 0; k < n; ++k) {
+    m[k].id = ids[k];
+    m[k].target = tgts[k];
+    const int off = tgts[k] > center ? tgts[k] - center : center - tgts[k];
+    if (off > kMaxStart) {
+      STDIO::Printf<"电机%d 目标 %d 偏离中点过大，拒绝执行\r\n">(ids[k], tgts[k]);
+      return 1;
+    }
+  }
+  auto tq_mnm = [](int raw) { return static_cast<int>((raw / 4095.0f * 2.0f - 1.0f) * 18000.0f); };
+
+  // 发一帧并取该电机的新反馈；返回是否收到
+  auto exchange = [&](M& mo, int pos_raw, float kp_, float kd_) {
+    drivers::MitCommand c;
+    c.kp = kp_;
+    c.kd = kd_;
+    drivers::CanPayload d = drivers::EncodeCommand(c, kRange);
+    d[0] = static_cast<std::uint8_t>(pos_raw >> 8);
+    d[1] = static_cast<std::uint8_t>(pos_raw & 0xFF);
+    SendStd(can, static_cast<uint32_t>(mo.id), d);
+    LibXR::Thread::Sleep(2);
+    for (std::size_t i = 0; i < g_can_monitor.Used(0); ++i) {
+      drivers::CanFrameRecord r;
+      if (!g_can_monitor.Snapshot(0, i, r) || r.extended || r.id != 0x006) continue;
+      if ((r.data[0] & 0x0F) != mo.id || r.count == mo.last_count) continue;
+      mo.last_count = r.count;
+      mo.fb = (r.data[1] << 8) | r.data[2];
+      mo.tq_raw = ((r.data[4] & 0x0F) << 8) | r.data[5];
+      mo.seen_ms = static_cast<uint32_t>(LibXR::Timebase::GetMilliseconds());
+      return true;
+    }
+    return false;
+  };
+  auto release = [&]() {
+    // 纯阻尼（kp=0）放下，防止松开瞬间腿在重力下甩落
+    const float kd_rel = kd > 1.0f ? kd : 1.0f;
+    for (int t = 0; t < 1500; t += 2 * n) {
+      for (int k = 0; k < n; ++k) exchange(m[k], m[k].fb, 0.0f, kd_rel);
+    }
+    for (int k = 0; k < n; ++k) {
+      for (int t = 0; t < 5; ++t) {
+        SendStd(can, static_cast<uint32_t>(m[k].id), zp);
+        LibXR::Thread::Sleep(2);
+      }
+      SendStd(can, static_cast<uint32_t>(m[k].id), drivers::kDisableFrame);
+      LibXR::Thread::Sleep(2);
+    }
+  };
+
+  g_can_monitor.Reset();
+  // 1) 零增益取起点，不使能
+  for (int k = 0; k < n; ++k) {
+    bool got = false;
+    for (int t = 0; t < 20 && !got; ++t) got = exchange(m[k], center, 0.0f, 0.0f);
+    if (!got) {
+      STDIO::Printf<"电机%d 无反馈，未使能\r\n">(m[k].id);
+      return 1;
+    }
+    m[k].start = m[k].fb;
+    const int dist = m[k].start > m[k].target ? m[k].start - m[k].target : m[k].target - m[k].start;
+    STDIO::Printf<"电机%d 起点原始 %d, 目标 %d, 距离 %d 计数\r\n">(m[k].id, m[k].start, m[k].target, dist);
+    if (dist > kMaxStart) {
+      STDIO::Printf<"起点距目标过大，拒绝执行\r\n">();
+      return 1;
+    }
+  }
+  // 2) 使能后先在当前位置保持，避免使能瞬间跳变
+  for (int k = 0; k < n; ++k) {
+    SendStd(can, static_cast<uint32_t>(m[k].id), drivers::kEnableFrame);
+    LibXR::Thread::Sleep(20);
+  }
+  const uint32_t t0 = static_cast<uint32_t>(LibXR::Timebase::GetMilliseconds());
+  for (int k = 0; k < n; ++k) m[k].seen_ms = t0;
+  const uint32_t total_ms = static_cast<uint32_t>((ramp_s + hold_s) * 1000);
+  uint32_t next_print = 0;
+  bool aborted = false;
+  while (!aborted) {
+    const uint32_t el = static_cast<uint32_t>(LibXR::Timebase::GetMilliseconds()) - t0;
+    if (el >= total_ms) break;
+    float u = static_cast<float>(el) / static_cast<float>(ramp_s * 1000);
+    if (u > 1.0f) u = 1.0f;
+    const float sm = u * u * (3.0f - 2.0f * u);
+    for (int k = 0; k < n; ++k) {
+      const int cmd = m[k].start + static_cast<int>((m[k].target - m[k].start) * sm);
+      exchange(m[k], cmd, kp, kd);
+      const uint32_t now = static_cast<uint32_t>(LibXR::Timebase::GetMilliseconds());
+      const int err = m[k].fb > cmd ? m[k].fb - cmd : cmd - m[k].fb;
+      if (now - m[k].seen_ms > 300) {
+        STDIO::Printf<"中止: 电机%d 反馈丢失\r\n">(m[k].id);
+        aborted = true;
+      } else if (err > kMaxTrack) {
+        STDIO::Printf<"中止: 电机%d 跟踪误差 %d 计数\r\n">(m[k].id, err);
+        aborted = true;
+      } else if (tq_mnm(m[k].tq_raw) > kMaxTorqueMnm || tq_mnm(m[k].tq_raw) < -kMaxTorqueMnm) {
+        STDIO::Printf<"中止: 电机%d 力矩 %d mNm 超限\r\n">(m[k].id, tq_mnm(m[k].tq_raw));
+        aborted = true;
+      }
+      if (el >= next_print) {
+        STDIO::Printf<"  t=%ums 电机%d 指令 %d 反馈 %d 误差 %d 力矩 %d mNm\r\n">(
+            static_cast<unsigned>(el), m[k].id, cmd, m[k].fb, err, tq_mnm(m[k].tq_raw));
+      }
+    }
+    if (el >= next_print) next_print += 500;
+    LibXR::Thread::Sleep(1);
+  }
+  release();
+  for (int k = 0; k < n; ++k) {
+    STDIO::Printf<"电机%d 终点原始 %d (目标 %d), 已阻尼放下并失能\r\n">(m[k].id, m[k].fb, m[k].target);
+  }
+  return aborted ? 1 : 0;
+}
 }  // namespace
 /* User Code End 1 */
 // NOLINTBEGIN
@@ -489,7 +912,7 @@ extern "C" void app_main(void) {
   STDIO::write_ = usb_otg_hs_cdc.write_port_;
 
   RamFS ramfs("XRobot");
-  Terminal<32, 32, 5, 5> terminal(ramfs);
+  Terminal<32, 64, 10, 5> terminal(ramfs);
   auto terminal_task = Timer::CreateTask(terminal.TaskFun, &terminal, 10);
   Timer::Add(terminal_task);
   Timer::Start(terminal_task);
@@ -526,8 +949,18 @@ extern "C" void app_main(void) {
       LibXR::RamFS::CreateCommand<Send0Context*>("m2006", M2006Command, &send0_ctx);
   ramfs.Add(m2006_cmd);
 
+  static auto fric_cmd =
+      LibXR::RamFS::CreateCommand<Send0Context*>("fric", FricCommand, &send0_ctx);
+  ramfs.Add(fric_cmd);
+  static auto fricramp_cmd =
+      LibXR::RamFS::CreateCommand<Send0Context*>("fricramp", FricRampCommand, &send0_ctx);
+  ramfs.Add(fricramp_cmd);
+
   static auto dm_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("dm", DmCommand, &send0_ctx);
   ramfs.Add(dm_cmd);
+
+  static auto mi_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("mi", MiCommand, &send0_ctx);
+  ramfs.Add(mi_cmd);
 
   static auto dmscan_cmd =
       LibXR::RamFS::CreateCommand<Send0Context*>("dmscan", DmScanCommand, &send0_ctx);
