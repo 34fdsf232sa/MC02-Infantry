@@ -2,3 +2,6 @@
 	path = third_party/libxr
 	url = https://github.com/xrobot-org/libxr.git
 	shallow = true
+[submodule "third_party/ds5_remote"]
+	path = third_party/ds5_remote
+	url = https://github.com/34fdsf232sa/MC02-DS5-Remote.git
