@@ -5,3 +5,6 @@
 [submodule "third_party/ds5_remote"]
 	path = third_party/ds5_remote
 	url = https://github.com/34fdsf232sa/MC02-DS5-Remote.git
+[submodule "rl"]
+	path = rl
+	url = https://github.com/34fdsf232sa/MC02-Infantry-RL.git
