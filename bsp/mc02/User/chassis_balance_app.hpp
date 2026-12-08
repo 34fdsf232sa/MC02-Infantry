@@ -49,6 +49,7 @@ struct ImuSnapshot {
   std::array<float, 3> acc_body{0.0f, 0.0f, 0.0f};
   std::array<float, 3> gyro_body{0.0f, 0.0f, 0.0f};
   std::array<float, 3> up_in_body{0.0f, 0.0f, 1.0f};
+  control::Quaternion quat{1.0f, 0.0f, 0.0f, 0.0f};
   control::EulerRpy rpy{};
 };
 
@@ -81,6 +82,15 @@ struct TelemetrySnapshot {
   bool motors_hw_enabled = false;
 };
 
+struct Ds5FeedbackHint {
+  std::uint8_t r = 0;
+  std::uint8_t g = 180;
+  std::uint8_t b = 255;
+  std::uint8_t rumble_weak = 0;
+  std::uint8_t rumble_strong = 0;
+  std::uint8_t fault_code = 0;
+};
+
 class ChassisBalanceApp {
  public:
   static constexpr std::size_t kCanBusCount = 3;
@@ -97,6 +107,15 @@ class ChassisBalanceApp {
   // 供 selftest 等偶发命令借用 SPI2 总线，避免与 500 Hz BMI088 轮询冲突
   bool AcquireSpi2(std::uint32_t timeout_ms = 50);
   void ReleaseSpi2(bool request_reinit = false);
+
+  // Pico 2 W <-> Android 50 Hz 遥测打包、非阻塞校准/控制指令处理与异步 ACK 轮询
+  std::array<std::uint8_t, sizeof(ds5_telemetry_frame_t)> BuildTelemetryFrame(
+      std::uint8_t seq, const ds5_remote::RemoteState& ds5_state, std::uint32_t now_ms) const;
+  bool HandleAppCommand(const ds5_app_cmd_frame_t& cmd, std::uint32_t now_ms,
+                        std::array<std::uint8_t, sizeof(ds5_ack_frame_t)>& ack_out);
+  bool PollAsyncAck(std::uint32_t now_ms,
+                    std::array<std::uint8_t, sizeof(ds5_ack_frame_t)>& ack_out);
+  Ds5FeedbackHint GetDs5FeedbackHint(const ds5_remote::RemoteState& ds5_state) const;
 
   static int CliCommand(ChassisBalanceApp* app, int argc, char** argv);
 
@@ -192,6 +211,17 @@ class ChassisBalanceApp {
   std::atomic<bool> disarm_cleanup_req_{false};
   std::atomic<bool> imu_reinit_req_{false};
   std::atomic<bool> imu_recal_req_{false};
+
+  // 非阻塞 App 异步校准命令跟踪（避免在 2 ms Timer 线程中 Sleep 等待 SPI/CAN）
+  std::atomic<bool> async_imu_ack_waiting_{false};
+  std::uint8_t async_imu_seq_ = 0;
+  std::uint8_t async_imu_cmd_id_ = 0;
+  std::atomic<bool> async_imu_ack_ready_{false};
+  std::array<std::uint8_t, sizeof(ds5_ack_frame_t)> async_imu_ack_bytes_{};
+
+  bool pending_hip_zero_capture_ = false;
+  std::uint8_t pending_hip_zero_seq_ = 0;
+  std::uint32_t pending_hip_zero_deadline_ms_ = 0;
 };
 
 }  // namespace mc02_rl

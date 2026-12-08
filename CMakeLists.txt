@@ -35,6 +35,7 @@ if(MC02_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
     tests/test_dji_and_bmi088.cpp
     tests/test_mahony_ahrs.cpp
     tests/test_rl_chassis_controller.cpp
+    tests/test_ds5_telemetry_protocol.cpp
   )
   target_include_directories(control_tests PRIVATE tests)
   target_link_libraries(control_tests PRIVATE control drivers GTest::gtest GTest::gtest_main)

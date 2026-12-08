@@ -1591,8 +1591,14 @@ struct Ds5Context {
   ds5_remote::Receiver rx_alt{};
   std::uint32_t rx_bytes = 0;
   std::uint32_t tx_frames = 0;
+  std::uint32_t tx_tlm_frames = 0;
+  std::uint32_t tx_ack_frames = 0;
   std::uint32_t last_fb_ms = 0;
+  std::uint32_t last_tlm_ms = 10;
   std::uint8_t fb_seq = 0;
+  std::uint8_t tlm_seq = 0;
+  bool has_pending_ack = false;
+  std::array<std::uint8_t, sizeof(ds5_ack_frame_t)> pending_ack{};
   bool led_override = false;
   std::uint8_t ov_r = 0;
   std::uint8_t ov_g = 180;
@@ -1625,46 +1631,79 @@ void Ds5PollTask(Ds5Context* ctx) {
     if (ctx->rx_alt.ValidFrames() > 0) {
       ctx->uart = ctx->uart_alt;
       ctx->uart_alt = nullptr;
+      taskENTER_CRITICAL();
       ctx->rx = ctx->rx_alt;
+      taskEXIT_CRITICAL();
       ctx->active_name = "usart10";
     }
   }
 
+  // 1) 汇总异步校准完成 ACK 或执行下一条上行 0x02 App 指令（全程非阻塞）
+  if (!ctx->has_pending_ack) {
+    if (g_chassis_balance.PollAsyncAck(now, ctx->pending_ack)) {
+      ctx->has_pending_ack = true;
+    } else {
+      ds5_app_cmd_frame_t app_cmd{};
+      if (ctx->rx.PopAppCommand(app_cmd)) {
+        if (g_chassis_balance.HandleAppCommand(app_cmd, now, ctx->pending_ack)) {
+          ctx->has_pending_ack = true;
+        }
+      }
+    }
+  }
+
+  // 2) 单拍最多发送一帧，严格保证不超过 LibXR 128B .axi_ram UART DMA 发送缓冲
+  static WriteOperation op_write_noblock;
+  if (ctx->has_pending_ack) {
+    if (ctx->uart->Write({ctx->pending_ack.data(), ctx->pending_ack.size()}, op_write_noblock,
+                         false) == ErrorCode::OK) {
+      ctx->has_pending_ack = false;
+      ++ctx->tx_ack_frames;
+    }
+    return;
+  }
+
+  const ds5_remote::RemoteState st = ctx->rx.Snapshot(now);
+
   if ((now - ctx->last_fb_ms) >= 20u) {
     ctx->last_fb_ms = now;
-    const ds5_remote::RemoteState st = ctx->rx.Snapshot(now);
-    std::uint8_t r = 0, g = 180, b = 255, rw = 0, rs = 0;
+    mc02_rl::Ds5FeedbackHint hint = g_chassis_balance.GetDs5FeedbackHint(st);
     if (ctx->led_override) {
-      r = ctx->ov_r;
-      g = ctx->ov_g;
-      b = ctx->ov_b;
-      rw = ctx->ov_rw;
-      rs = ctx->ov_rs;
-    } else if (st.enabled) {
-      r = 0;
-      g = 255;
-      b = 80;
-    } else if (!st.online) {
-      r = 255;
-      g = 60;
-      b = 0;
+      hint.r = ctx->ov_r;
+      hint.g = ctx->ov_g;
+      hint.b = ctx->ov_b;
+      hint.rumble_weak = ctx->ov_rw;
+      hint.rumble_strong = ctx->ov_rs;
     }
-    const auto fb = ds5_remote::Receiver::EncodeFeedback(ctx->fb_seq++, r, g, b, rw, rs, 0);
-    static WriteOperation op_write_noblock;
+    const auto fb = ds5_remote::Receiver::EncodeFeedback(
+        ctx->fb_seq++, hint.r, hint.g, hint.b, hint.rumble_weak, hint.rumble_strong,
+        hint.fault_code);
     if (ctx->uart->Write({fb.data(), fb.size()}, op_write_noblock, false) == ErrorCode::OK) {
       ++ctx->tx_frames;
+    }
+    return;
+  }
+
+  if ((now - ctx->last_tlm_ms) >= 20u && (now - ctx->last_fb_ms) >= 8u) {
+    ctx->last_tlm_ms = now;
+    const auto tlm = g_chassis_balance.BuildTelemetryFrame(ctx->tlm_seq++, st, now);
+    if (ctx->uart->Write({tlm.data(), tlm.size()}, op_write_noblock, false) == ErrorCode::OK) {
+      ++ctx->tx_tlm_frames;
     }
   }
 }
 
 void PrintDs5Snapshot(const Ds5Context& ctx, std::uint32_t now) {
   const ds5_remote::RemoteState s = ctx.rx.Snapshot(now);
-  STDIO::Printf<"ds5[%s]: rx_bytes=%lu valid=%lu crc_err=%lu tx_fb=%lu | online=%d bt=%d en=%d\r\n">(
+  STDIO::Printf<"ds5[%s]: rx_bytes=%lu valid=%lu app_cmd=%lu crc_err=%lu tx_fb=%lu tx_tlm=%lu tx_ack=%lu | online=%d bt=%d en=%d\r\n">(
       ctx.active_name,
       static_cast<unsigned long>(ctx.rx_bytes),
       static_cast<unsigned long>(ctx.rx.ValidFrames()),
+      static_cast<unsigned long>(ctx.rx.ValidAppCommands()),
       static_cast<unsigned long>(ctx.rx.CrcErrors()),
       static_cast<unsigned long>(ctx.tx_frames),
+      static_cast<unsigned long>(ctx.tx_tlm_frames),
+      static_cast<unsigned long>(ctx.tx_ack_frames),
       s.online ? 1 : 0, s.bt_connected ? 1 : 0, s.enabled ? 1 : 0);
   STDIO::Printf<"  L=(%.2f, %.2f) R=(%.2f, %.2f) L2=%.2f R2=%.2f btn=0x%04x bat=%u\r\n">(
       static_cast<double>(s.lx), static_cast<double>(s.ly),

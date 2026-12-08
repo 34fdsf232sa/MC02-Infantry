@@ -324,6 +324,10 @@ bool ChassisBalanceApp::CalibrateBmi088GyroAndLevel(std::uint32_t samples) {
     const auto acc_sensor = drivers::ScaleBmi088Acc(acc_raw, drivers::Bmi088AccRange::k24G);
     const auto acc_body = imu_axis_map_.Map(acc_sensor);
     ahrs_.InitFromAccel(acc_body);
+    imu_state_.acc_body = acc_body;
+    imu_state_.up_in_body = ahrs_.UpInBody();
+    imu_state_.quat = ahrs_.Attitude();
+    imu_state_.rpy = ahrs_.RollPitchYaw();
   }
   return stationary;
 }
@@ -358,6 +362,7 @@ bool ChassisBalanceApp::PollBmi088Step(float dt, std::uint32_t now_ms) {
   imu_state_.acc_body = acc_body;
   imu_state_.gyro_body = gyro_body;
   imu_state_.up_in_body = ahrs_.UpInBody();
+  imu_state_.quat = ahrs_.Attitude();
   imu_state_.rpy = ahrs_.RollPitchYaw();
   imu_state_.last_update_ms = now_ms;
   imu_state_.online = true;
@@ -547,10 +552,30 @@ void ChassisBalanceApp::TaskLoop() {
         }
       }
       if (imu_recal_req_.exchange(false, std::memory_order_acq_rel)) {
+        bool cal_ok = false;
         if (AcquireSpi2(50)) {
           if (!imu_state_.init_ok) InitBmi088Hardware();
-          CalibrateBmi088GyroAndLevel(200);
+          cal_ok = CalibrateBmi088GyroAndLevel(200);
           ReleaseSpi2(false);
+        }
+        if (async_imu_ack_waiting_.exchange(false, std::memory_order_acq_rel)) {
+          const auto clamp_i16 = [](float val) -> std::int16_t {
+            if (!std::isfinite(val)) return 0;
+            const long r = std::lround(val);
+            return static_cast<std::int16_t>(r < -32767L ? -32767L : (r > 32767L ? 32767L : r));
+          };
+          const std::uint8_t st =
+              !imu_state_.init_ok
+                  ? static_cast<std::uint8_t>(DS5_ACK_ERR_SENSOR_OFFLINE)
+                  : (cal_ok ? static_cast<std::uint8_t>(DS5_ACK_OK)
+                            : static_cast<std::uint8_t>(DS5_ACK_ERR_NOT_STATIONARY));
+          async_imu_ack_bytes_ = ds5_remote::Receiver::EncodeAck(
+              async_imu_seq_, async_imu_cmd_id_, st,
+              {clamp_i16(imu_state_.acc_body[0] * 100.0f),
+               clamp_i16(imu_state_.acc_body[1] * 100.0f),
+               clamp_i16(imu_state_.acc_body[2] * 100.0f),
+               static_cast<std::int16_t>(cal_ok ? 1 : 0)});
+          async_imu_ack_ready_.store(true, std::memory_order_release);
         }
         last_wake = xTaskGetTickCount();
       }
@@ -680,6 +705,10 @@ void ChassisBalanceApp::TaskLoop() {
           if (ctrl_out.mode == control::RlMode::kFault ||
               ctrl_out.mode == control::RlMode::kDisabled) {
             SendDisableAllMotors();
+            if (bench_override_active_ && ctrl_out.mode == control::RlMode::kFault) {
+              bench_override_active_ = false;
+              armed_.store(false, std::memory_order_release);
+            }
           } else {
             SendActiveControl(ctrl_out);
           }
@@ -728,6 +757,584 @@ void ChassisBalanceApp::DisarmAndStop() {
     SendDisableAllMotors();
     xSemaphoreGive(ctrl_mutex_);
   }
+}
+
+std::array<std::uint8_t, sizeof(ds5_telemetry_frame_t)> ChassisBalanceApp::BuildTelemetryFrame(
+    std::uint8_t seq, const ds5_remote::RemoteState& ds5_state, std::uint32_t now_ms) const {
+  const auto clamp_i16 = [](float val) -> std::int16_t {
+    if (!std::isfinite(val)) return 0;
+    const long r = std::lround(val);
+    return static_cast<std::int16_t>(r < -32767L ? -32767L : (r > 32767L ? 32767L : r));
+  };
+  const auto clamp_u16 = [](std::uint32_t val) -> std::uint16_t {
+    return static_cast<std::uint16_t>(val > 65535U ? 65535U : val);
+  };
+
+  TelemetrySnapshot t{};
+  control::RlModelKind model_kind = control::RlModelKind::kChassisOnly;
+  MitExecMode mit_mode = MitExecMode::kImpedance;
+  float torque_scale = 1.0f;
+  std::array<std::uint8_t, control::kRlNumWheels> w_esc{2, 4};
+  std::array<float, control::kRlNumWheels> w_sgn{1.0f, -1.0f};
+  drivers::ImuAxisMap axis_map{};
+  PolicyStats ps{};
+
+  if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+    t = telemetry_;
+    model_kind = controller_.Params().model_kind;
+    mit_mode = mit_exec_mode_;
+    torque_scale = controller_.TorqueScale();
+    w_esc = wheel_esc_ids_;
+    w_sgn = wheel_signs_;
+    axis_map = imu_axis_map_;
+    ps = policy_runner_.Stats(model_kind);
+    xSemaphoreGive(ctrl_mutex_);
+  } else {
+    t = telemetry_;
+    model_kind = controller_.Params().model_kind;
+    mit_mode = mit_exec_mode_;
+    torque_scale = controller_.TorqueScale();
+    w_esc = wheel_esc_ids_;
+    w_sgn = wheel_signs_;
+    axis_map = imu_axis_map_;
+    ps = policy_runner_.Stats(model_kind);
+  }
+
+  ds5_telemetry_frame_t tlm{};
+  tlm.uptime_ms = now_ms;
+  tlm.rl_mode = static_cast<std::uint8_t>(t.out.mode);
+  tlm.rl_fault = static_cast<std::uint8_t>(t.out.fault);
+
+  std::uint8_t sflags = 0U;
+  if (armed_.load(std::memory_order_relaxed)) sflags |= DS5_TLM_STATUS_ARMED;
+  if (t.motors_hw_enabled) sflags |= DS5_TLM_STATUS_HW_ENABLED;
+  if (t.state.imu_online) sflags |= DS5_TLM_STATUS_IMU_ONLINE;
+  if (t.state.hips_online) sflags |= DS5_TLM_STATUS_HIPS_ONLINE;
+  if (t.state.wheels_online) sflags |= DS5_TLM_STATUS_WHEELS_ONLINE;
+  if (ds5_state.online && ds5_state.bt_connected) sflags |= DS5_TLM_STATUS_DS5_ONLINE;
+  if (ds5_state.online && ds5_state.enabled) sflags |= DS5_TLM_STATUS_DS5_DEADMAN;
+  if (model_kind == control::RlModelKind::kFullVehicle) sflags |= DS5_TLM_STATUS_FULL_MODEL;
+  tlm.status_flags = sflags;
+
+  std::uint8_t cflags = 0U;
+  if (mit_mode == MitExecMode::kPureTorque) cflags |= DS5_TLM_CFG_PURE_TORQUE;
+  const std::uint8_t wl_idx = (w_esc[0] >= 1U && w_esc[0] <= 4U) ? (w_esc[0] - 1U) : 0U;
+  const std::uint8_t wr_idx = (w_esc[1] >= 1U && w_esc[1] <= 4U) ? (w_esc[1] - 1U) : 0U;
+  cflags |= static_cast<std::uint8_t>((wl_idx & 0x3U) << DS5_TLM_CFG_WL_ESC_SHIFT);
+  cflags |= static_cast<std::uint8_t>((wr_idx & 0x3U) << DS5_TLM_CFG_WR_ESC_SHIFT);
+  if (w_sgn[0] < 0.0f) cflags |= DS5_TLM_CFG_WL_SIGN_NEG;
+  if (w_sgn[1] < 0.0f) cflags |= DS5_TLM_CFG_WR_SIGN_NEG;
+  tlm.config_flags = cflags;
+
+  tlm.q_body[0] = clamp_i16(t.imu.quat.w * 32767.0f);
+  tlm.q_body[1] = clamp_i16(t.imu.quat.x * 32767.0f);
+  tlm.q_body[2] = clamp_i16(t.imu.quat.y * 32767.0f);
+  tlm.q_body[3] = clamp_i16(t.imu.quat.z * 32767.0f);
+
+  for (std::size_t i = 0; i < 3; ++i) {
+    tlm.gyro_mrad_s[i] = clamp_i16(t.imu.gyro_body[i] * 1000.0f);
+    tlm.acc_cm_s2[i] = clamp_i16(t.imu.acc_body[i] * 100.0f);
+  }
+
+  std::uint8_t online_mask = 0U;
+  std::int32_t max_temp = 0;
+
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    drivers::MitFeedback fb{};
+    std::uint32_t ms = 0, cnt = 0;
+    std::uint8_t bus = 0;
+    const bool seen = ReadHipSnapshot(k, fb, ms, bus, cnt);
+    if (seen && (now_ms - ms) <= kMotorTimeoutMs && fb.state < 8U) {
+      online_mask |= static_cast<std::uint8_t>(1U << k);
+    }
+    if (seen && static_cast<std::int32_t>(fb.mos_temp) > max_temp) {
+      max_temp = static_cast<std::int32_t>(fb.mos_temp);
+    }
+    tlm.q_hip_mrad[k] = clamp_i16(t.state.q_hip[k] * 1000.0f);
+    tlm.p_hip_raw_mrad[k] = seen ? clamp_i16(fb.position * 1000.0f) : 0;
+    tlm.tau_hip_cNm[k] = clamp_i16(t.out.tau_hip[k] * 100.0f);
+  }
+
+  for (std::size_t w = 0; w < control::kRlNumWheels; ++w) {
+    drivers::DjiFeedback fb{};
+    std::uint32_t ms = 0, cnt = 0;
+    std::uint8_t bus = 0;
+    const bool seen = ReadWheelSnapshot(w, fb, ms, bus, cnt);
+    if (seen && (now_ms - ms) <= kMotorTimeoutMs && fb.temperature_c <= 80U) {
+      online_mask |= static_cast<std::uint8_t>(1U << (4U + w));
+    }
+    if (seen && static_cast<std::int32_t>(fb.temperature_c) > max_temp) {
+      max_temp = static_cast<std::int32_t>(fb.temperature_c);
+    }
+    tlm.dq_wheel_cs[w] = clamp_i16(t.state.dq_wheel[w] * 100.0f);
+    tlm.tau_wheel_mNm[w] = clamp_i16(t.out.tau_wheel[w] * 1000.0f);
+  }
+
+  tlm.cmd_vx_mmps = clamp_i16(t.cmd.vx * 1000.0f);
+  tlm.cmd_wz_mrad_s = clamp_i16(t.cmd.wz * 1000.0f);
+  tlm.cmd_dz_tenth_mm = clamp_i16(t.cmd.dz * 10000.0f);
+
+  const long scale_pct = std::lround(torque_scale * 100.0f);
+  tlm.torque_scale_pct =
+      static_cast<std::uint8_t>(scale_pct < 0L ? 0L : (scale_pct > 100L ? 100L : scale_pct));
+
+  const std::int8_t axis_signs[3] = {
+      axis_map.sign[0] < 0.0f ? static_cast<std::int8_t>(-1) : static_cast<std::int8_t>(1),
+      axis_map.sign[1] < 0.0f ? static_cast<std::int8_t>(-1) : static_cast<std::int8_t>(1),
+      axis_map.sign[2] < 0.0f ? static_cast<std::int8_t>(-1) : static_cast<std::int8_t>(1),
+  };
+  std::uint8_t axis_code = 0U;
+  ds5_pack_imu_axis_code(axis_map.axis.data(), axis_signs, &axis_code);
+  tlm.imu_axis_code = axis_code;
+
+  tlm.loop_hz = clamp_u16(t.loop_hz);
+  tlm.infer_last_us = clamp_u16(ps.last_us);
+  tlm.infer_max_us = clamp_u16(ps.max_us);
+  tlm.motor_online_mask = online_mask;
+  tlm.max_motor_temp_c =
+      static_cast<std::uint8_t>(max_temp < 0 ? 0 : (max_temp > 255 ? 255 : max_temp));
+  tlm.ds5_battery = ds5_state.battery;
+  tlm.link_meta = 0U;
+
+  return ds5_remote::Receiver::FinalizeTelemetry(tlm, seq);
+}
+
+bool ChassisBalanceApp::PollAsyncAck(
+    std::uint32_t now_ms, std::array<std::uint8_t, sizeof(ds5_ack_frame_t)>& ack_out) {
+  if (async_imu_ack_ready_.exchange(false, std::memory_order_acq_rel)) {
+    ack_out = async_imu_ack_bytes_;
+    return true;
+  }
+
+  if (pending_hip_zero_capture_ &&
+      static_cast<std::int32_t>(now_ms - pending_hip_zero_deadline_ms_) >= 0) {
+    pending_hip_zero_capture_ = false;
+    if (armed_.load(std::memory_order_acquire)) {
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_hip_zero_seq_, DS5_ACT_ZERO_HIPS_NOMINAL,
+                                                DS5_ACK_ERR_ARMED);
+      return true;
+    }
+
+    std::array<float, control::kRlNumHips> new_offsets{};
+    std::array<std::int16_t, 4> res_mrad{};
+    std::uint32_t missing_mask = 0U;
+    const auto nom = controller_.Params().nom_hips;
+
+    for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+      drivers::MitFeedback fb{};
+      std::uint32_t ms = 0, cnt = 0;
+      std::uint8_t bus = 0;
+      if (!ReadHipSnapshot(k, fb, ms, bus, cnt) || (now_ms - ms) > kMotorTimeoutMs) {
+        missing_mask |= (1U << k);
+        continue;
+      }
+      const float sgn = hip_signs_[k] >= 0.0f ? 1.0f : -1.0f;
+      new_offsets[k] = fb.position - sgn * nom[k];
+      res_mrad[k] = static_cast<std::int16_t>(std::lround(new_offsets[k] * 1000.0f));
+    }
+
+    if (missing_mask != 0U) {
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_hip_zero_seq_, DS5_ACT_ZERO_HIPS_NOMINAL,
+                                                DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0},
+                                                missing_mask);
+      return true;
+    }
+
+    if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+      hip_zero_offsets_ = new_offsets;
+      xSemaphoreGive(ctrl_mutex_);
+    }
+    ack_out = ds5_remote::Receiver::EncodeAck(pending_hip_zero_seq_, DS5_ACT_ZERO_HIPS_NOMINAL,
+                                              DS5_ACK_OK, res_mrad);
+    return true;
+  }
+
+  return false;
+}
+
+bool ChassisBalanceApp::HandleAppCommand(
+    const ds5_app_cmd_frame_t& cmd, std::uint32_t now_ms,
+    std::array<std::uint8_t, sizeof(ds5_ack_frame_t)>& ack_out) {
+  const auto encode_offsets_mrad = [&](const std::array<float, control::kRlNumHips>& offs) {
+    std::array<std::int16_t, 4> out{};
+    for (std::size_t k = 0; k < 4; ++k) {
+      out[k] = static_cast<std::int16_t>(std::lround(offs[k] * 1000.0f));
+    }
+    return out;
+  };
+
+  switch (cmd.cmd_id) {
+    case DS5_ACT_EMERGENCY_STOP: {
+      pending_hip_zero_capture_ = false;
+      DisarmAndStop();
+      ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK);
+      return true;
+    }
+
+    case DS5_ACT_PING_SENSORS: {
+      if (!armed_.load(std::memory_order_acquire)) {
+        SendZeroGainHipPing(true);
+      }
+      std::uint32_t mask = 0U;
+      for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+        drivers::MitFeedback fb{};
+        std::uint32_t ms = 0, cnt = 0;
+        std::uint8_t bus = 0;
+        if (ReadHipSnapshot(k, fb, ms, bus, cnt) && (now_ms - ms) <= kMotorTimeoutMs) {
+          mask |= (1U << k);
+        }
+      }
+      for (std::size_t w = 0; w < control::kRlNumWheels; ++w) {
+        drivers::DjiFeedback fb{};
+        std::uint32_t ms = 0, cnt = 0;
+        std::uint8_t bus = 0;
+        if (ReadWheelSnapshot(w, fb, ms, bus, cnt) && (now_ms - ms) <= kMotorTimeoutMs) {
+          mask |= (1U << (4U + w));
+        }
+      }
+      ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+                                                encode_offsets_mrad(hip_zero_offsets_), mask);
+      return true;
+    }
+
+    case DS5_ACT_CALIBRATE_IMU: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      async_imu_seq_ = cmd.seq;
+      async_imu_cmd_id_ = cmd.cmd_id;
+      async_imu_ack_waiting_.store(true, std::memory_order_release);
+      imu_recal_req_.store(true, std::memory_order_release);
+      return false;  // 由 500 Hz 任务完成采样后通过 PollAsyncAck 返回
+    }
+
+    case DS5_ACT_SET_IMU_AXIS_MAP: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      std::uint8_t ax[3]{};
+      std::int8_t sg[3]{};
+      if (!ds5_unpack_imu_axis_code(cmd.arg_u8, ax, sg)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+        return true;
+      }
+      drivers::ImuAxisMap candidate{};
+      for (std::size_t i = 0; i < 3; ++i) {
+        candidate.axis[i] = ax[i];
+        candidate.sign[i] = static_cast<float>(sg[i]);
+      }
+      if (!candidate.Valid()) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+        return true;
+      }
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        imu_axis_map_ = candidate;
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      async_imu_seq_ = cmd.seq;
+      async_imu_cmd_id_ = cmd.cmd_id;
+      async_imu_ack_waiting_.store(true, std::memory_order_release);
+      imu_recal_req_.store(true, std::memory_order_release);
+      return false;
+    }
+
+    case DS5_ACT_ZERO_HIPS_NOMINAL: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      SendZeroGainHipPing(true);
+      pending_hip_zero_seq_ = cmd.seq;
+      pending_hip_zero_deadline_ms_ = now_ms + 18U;
+      pending_hip_zero_capture_ = true;
+      return false;
+    }
+
+    case DS5_ACT_ZERO_HIPS_PRESET: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      if (cmd.arg_u8 > 1U) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+        return true;
+      }
+      const auto target_offs =
+          (cmd.arg_u8 == 0U) ? kPresetHipZeroOffsets : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        hip_zero_offsets_ = target_offs;
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      SendZeroGainHipPing(true);
+      ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+                                                encode_offsets_mrad(target_offs));
+      return true;
+    }
+
+    case DS5_ACT_SET_HIP_ZERO_CUSTOM: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      std::array<float, control::kRlNumHips> custom{};
+      for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+        const float v = static_cast<float>(cmd.arg_i16[k]) * 0.001f;
+        if (v < -hip_range_.p_max || v > hip_range_.p_max) {
+          ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+          return true;
+        }
+        custom[k] = v;
+      }
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        hip_zero_offsets_ = custom;
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      SendZeroGainHipPing(true);
+      ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+                                                encode_offsets_mrad(custom));
+      return true;
+    }
+
+    case DS5_ACT_SET_WHEEL_MAP: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      const int l_id = cmd.arg_i16[0];
+      const int r_id = cmd.arg_i16[1];
+      const int l_s = cmd.arg_i16[2];
+      const int r_s = cmd.arg_i16[3];
+      if (l_id < 1 || l_id > 4 || r_id < 1 || r_id > 4 || l_id == r_id ||
+          (l_s != 1 && l_s != -1) || (r_s != 1 && r_s != -1)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+        return true;
+      }
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        wheel_esc_ids_ = {static_cast<std::uint8_t>(l_id), static_cast<std::uint8_t>(r_id)};
+        wheel_signs_ = {static_cast<float>(l_s), static_cast<float>(r_s)};
+        for (auto& slot : wheel_slots_) slot.seen = false;
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      ack_out = ds5_remote::Receiver::EncodeAck(
+          cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+          {static_cast<std::int16_t>(l_id), static_cast<std::int16_t>(r_id),
+           static_cast<std::int16_t>(l_s), static_cast<std::int16_t>(r_s)});
+      return true;
+    }
+
+    case DS5_ACT_SET_MODEL_AND_MIT: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      const control::RlModelKind target = ((cmd.arg_u8 & 0x01U) != 0U)
+                                              ? control::RlModelKind::kFullVehicle
+                                              : control::RlModelKind::kChassisOnly;
+      const MitExecMode mit_target = ((cmd.arg_u8 & 0x02U) != 0U) ? MitExecMode::kPureTorque
+                                                                  : MitExecMode::kImpedance;
+      if (!policy_runner_.Ready(target)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
+        return true;
+      }
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        const float prev_scale = controller_.TorqueScale();
+        auto p = control::PresetRlChassisParams(target);
+        p.torque_scale = prev_scale;
+        controller_.SetParams(p);
+        mit_exec_mode_ = mit_target;
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      ack_out = ds5_remote::Receiver::EncodeAck(
+          cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+          {static_cast<std::int16_t>(target), static_cast<std::int16_t>(mit_target), 0, 0});
+      return true;
+    }
+
+    case DS5_ACT_SET_TORQUE_SCALE: {
+      const float v = cmd.arg_f32[0];
+      if (!std::isfinite(v) || v < 0.0f || v > 1.0f) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+        return true;
+      }
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        controller_.SetTorqueScale(v);
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      ack_out = ds5_remote::Receiver::EncodeAck(
+          cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+          {static_cast<std::int16_t>(std::lround(v * 100.0f)), 0, 0, 0});
+      return true;
+    }
+
+    case DS5_ACT_SET_TELEOP_LIMITS: {
+      const float vx = cmd.arg_f32[0];
+      const float wz = cmd.arg_f32[1];
+      const float dz = cmd.arg_f32[2];
+      if (!std::isfinite(vx) || !std::isfinite(wz) || !std::isfinite(dz) ||
+          vx < 0.0f || vx > 2.5f || wz < 0.0f || wz > 5.0f || dz < 0.0f || dz > 0.06f) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+        return true;
+      }
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        teleop_max_vx_ = vx;
+        teleop_max_wz_ = wz;
+        teleop_max_dz_ = dz;
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      ack_out = ds5_remote::Receiver::EncodeAck(
+          cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+          {static_cast<std::int16_t>(std::lround(vx * 1000.0f)),
+           static_cast<std::int16_t>(std::lround(wz * 1000.0f)),
+           static_cast<std::int16_t>(std::lround(dz * 10000.0f)), 0});
+      return true;
+    }
+
+    case DS5_ACT_ARM_TELEOP: {
+      if (cmd.arg_u8 == 0U) {
+        DisarmAndStop();
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK);
+        return true;
+      }
+      if (!imu_state_.online) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_SENSOR_OFFLINE);
+        return true;
+      }
+      SendZeroGainHipPing(true);
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        bench_override_active_ = false;
+        controller_.Reset();
+        armed_.store(true, std::memory_order_release);
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK, {1, 0, 0, 0});
+      return true;
+    }
+
+    case DS5_ACT_TIMED_RUN: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      const int dur_ms = cmd.arg_i16[0];
+      const float vx = cmd.arg_f32[0];
+      const float wz = cmd.arg_f32[1];
+      const float dz = cmd.arg_f32[2];
+      if (dur_ms < 500 || dur_ms > 15000 || !std::isfinite(vx) || !std::isfinite(wz) ||
+          !std::isfinite(dz)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+        return true;
+      }
+      if (!imu_state_.online) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_SENSOR_OFFLINE,
+                                                  {0, 0, 0, 0}, 0x100U);
+        return true;
+      }
+      std::uint32_t missing_mask = 0U;
+      for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+        drivers::MitFeedback fb{};
+        std::uint32_t ms = 0, cnt = 0;
+        std::uint8_t bus = 0;
+        if (!ReadHipSnapshot(k, fb, ms, bus, cnt) || (now_ms - ms) > kMotorTimeoutMs) {
+          missing_mask |= (1U << k);
+        }
+      }
+      for (std::size_t w = 0; w < control::kRlNumWheels; ++w) {
+        drivers::DjiFeedback fb{};
+        std::uint32_t ms = 0, cnt = 0;
+        std::uint8_t bus = 0;
+        if (!ReadWheelSnapshot(w, fb, ms, bus, cnt) || (now_ms - ms) > kMotorTimeoutMs) {
+          missing_mask |= (1U << (4U + w));
+        }
+      }
+      if (missing_mask != 0U) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_SENSOR_OFFLINE,
+                                                  {0, 0, 0, 0}, missing_mask);
+        return true;
+      }
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        controller_.Reset();
+        bench_cmd_ = control::RlChassisCommand{vx, wz, dz, true};
+        bench_end_ms_ = now_ms + static_cast<std::uint32_t>(dur_ms);
+        bench_override_active_ = true;
+        armed_.store(true, std::memory_order_release);
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      ack_out = ds5_remote::Receiver::EncodeAck(
+          cmd.seq, cmd.cmd_id, DS5_ACK_OK, {static_cast<std::int16_t>(dur_ms), 0, 0, 0});
+      return true;
+    }
+
+    case DS5_ACT_RUN_BENCHMARK: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      int iters = cmd.arg_i16[0];
+      if (iters <= 0) iters = 50;
+      if (iters < 10) iters = 10;
+      if (iters > 200) iters = 200;
+      PolicyBenchResult r{};
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+        r = policy_runner_.Benchmark(controller_.Params().model_kind,
+                                     static_cast<std::uint32_t>(iters));
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      if (!r.ok) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
+        return true;
+      }
+      const auto clamp_u15 = [](std::uint32_t v) -> std::int16_t {
+        return static_cast<std::int16_t>(v > 32767U ? 32767U : v);
+      };
+      ack_out = ds5_remote::Receiver::EncodeAck(
+          cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+          {clamp_u15(r.min_us), clamp_u15(r.avg_us), clamp_u15(r.max_us),
+           static_cast<std::int16_t>(r.iterations)});
+      return true;
+    }
+
+    default: {
+      ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
+      return true;
+    }
+  }
+}
+
+Ds5FeedbackHint ChassisBalanceApp::GetDs5FeedbackHint(
+    const ds5_remote::RemoteState& ds5_state) const {
+  Ds5FeedbackHint h{};
+  const auto mode = telemetry_.out.mode;
+  const auto fault = telemetry_.out.fault;
+  h.fault_code = static_cast<std::uint8_t>(fault);
+
+  if (mode == control::RlMode::kFault) {
+    h.r = 255;
+    h.g = 20;
+    h.b = 20;
+  } else if (armed_.load(std::memory_order_relaxed)) {
+    if (mode == control::RlMode::kActive || mode == control::RlMode::kSoftStart) {
+      h.r = 0;
+      h.g = 255;
+      h.b = 80;
+    } else {
+      // 已解锁待命，等待按住 DS5 L1
+      h.r = 255;
+      h.g = 180;
+      h.b = 0;
+    }
+  } else if (!ds5_state.online) {
+    h.r = 255;
+    h.g = 60;
+    h.b = 0;
+  } else {
+    // 安全上锁 / 校准态：青蓝色
+    h.r = 0;
+    h.g = 180;
+    h.b = 255;
+  }
+  return h;
 }
 
 void ChassisBalanceApp::PrintStatus() {
