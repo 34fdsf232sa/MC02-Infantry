@@ -1,0 +1,197 @@
+#pragma once
+
+// DM-MC02 底盘强化学习平衡控制应用层（500 Hz 固定周期 FreeRTOS 控制任务 + 50 Hz X-CUBE-AI 策略推理）。
+//
+// 安全准则：
+//   1. 上电默认处于被动未解锁态（armed = false），不向任何 CAN 总线发送帧，与原有 can/mi/wheels/chassistest 命令互不干扰；
+//   2. 解锁后（rl arm 由 DS5 L1 死区键控制，或 rl run 台架定时运行），任一传感器超时、倾角超限或松开使能键，
+//      立即输出零力矩并下发关节失能帧；
+//   3. 500 Hz 控制循环采用 vTaskDelayUntil 严格定周期调度，CAN 发送路径全程非阻塞。
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+#include "main.h"
+
+#include "FreeRTOS.h"
+#include "semphr.h"
+#include "task.h"
+
+#include "libxr.hpp"
+#include "stm32_canfd.hpp"
+
+#include "control/mahony_ahrs.hpp"
+#include "control/rl_chassis_controller.hpp"
+#include "drivers/bmi088_codec.hpp"
+#include "drivers/dji_motor.hpp"
+#include "drivers/mit_motor.hpp"
+#include "ds5_remote/mc02_receiver.hpp"
+#include "rl_policy_runner.hpp"
+
+namespace mc02_rl {
+
+enum class MitExecMode : std::uint8_t {
+  kImpedance = 0,   // 默认：目标角 + Kp/Kd + 前馈下发至电机端 20 kHz FOC 闭环
+  kPureTorque = 1,  // 纯力矩：MCU 端 500 Hz 计算完整 PD 与速度包络后以 kp=0,kd=0,tau 下发
+};
+
+using RemoteStateGetter = ds5_remote::RemoteState (*)(void* ctx, std::uint32_t now_ms);
+
+struct ImuSnapshot {
+  bool init_ok = false;
+  bool online = false;
+  std::uint8_t acc_chip_id = 0;
+  std::uint8_t gyro_chip_id = 0;
+  std::uint32_t last_update_ms = 0;
+  std::array<float, 3> gyro_raw_bias{0.0f, 0.0f, 0.0f};
+  std::array<float, 3> acc_body{0.0f, 0.0f, 0.0f};
+  std::array<float, 3> gyro_body{0.0f, 0.0f, 0.0f};
+  std::array<float, 3> up_in_body{0.0f, 0.0f, 1.0f};
+  control::EulerRpy rpy{};
+};
+
+struct HipMotorFeedbackSlot {
+  std::atomic<std::uint32_t> seq{0};
+  drivers::MitFeedback fb{};
+  std::uint32_t last_ms = 0;
+  std::uint32_t rx_count = 0;
+  std::uint8_t bus = 0;
+  bool seen = false;
+};
+
+struct WheelMotorFeedbackSlot {
+  std::atomic<std::uint32_t> seq{0};
+  drivers::DjiFeedback fb{};
+  std::uint32_t last_ms = 0;
+  std::uint32_t rx_count = 0;
+  std::uint8_t bus = 0;
+  bool seen = false;
+};
+
+struct TelemetrySnapshot {
+  ImuSnapshot imu{};
+  control::RlChassisState state{};
+  control::RlChassisCommand cmd{};
+  control::RlChassisOutput out{};
+  std::array<float, control::kRlActionDim> last_action{};
+  std::uint32_t loop_ticks = 0;
+  std::uint32_t loop_hz = 0;
+  bool motors_hw_enabled = false;
+};
+
+class ChassisBalanceApp {
+ public:
+  static constexpr std::size_t kCanBusCount = 3;
+
+  ChassisBalanceApp();
+
+  void Start(LibXR::CAN* can0, LibXR::CAN* can1, LibXR::CAN* can2,
+             RemoteStateGetter remote_fn, void* remote_ctx);
+
+  // 由 FDCAN 接收中断回调直接调用（单写者 seqlock，无阻塞、无动态分配）
+  void OnCanIsr(std::size_t bus, std::uint32_t id, bool extended, const std::uint8_t* data,
+                std::uint8_t dlc, std::uint32_t now_ms);
+
+  // 供 selftest 等偶发命令借用 SPI2 总线，避免与 500 Hz BMI088 轮询冲突
+  bool AcquireSpi2(std::uint32_t timeout_ms = 50);
+  void ReleaseSpi2(bool request_reinit = false);
+
+  static int CliCommand(ChassisBalanceApp* app, int argc, char** argv);
+
+ private:
+  static void TaskEntry(void* arg);
+  void TaskLoop();
+
+  // 板载 BMI088 SPI2 底层驱动
+  bool InitBmi088Hardware();
+  bool CalibrateBmi088GyroAndLevel(std::uint32_t samples = 200);
+  bool PollBmi088Step(float dt, std::uint32_t now_ms);
+
+  // CAN 收发辅助（零阻塞）
+  bool ReadHipSnapshot(std::size_t idx, drivers::MitFeedback& out, std::uint32_t& last_ms,
+                       std::uint8_t& bus, std::uint32_t& count) const;
+  bool ReadWheelSnapshot(std::size_t idx, drivers::DjiFeedback& out, std::uint32_t& last_ms,
+                         std::uint8_t& bus, std::uint32_t& count) const;
+  std::size_t DefaultHipBus() const;
+  std::size_t DefaultWheelBus() const;
+  void SendZeroGainHipPing(bool broadcast_unknown_buses);
+  void SendEnableAllHips();
+  void SendDisableAllMotors();
+  void SendZeroWheelCurrents();
+  void SendActiveControl(const control::RlChassisOutput& out);
+
+  TelemetrySnapshot CopyTelemetry() const;
+
+  // CLI 子命令
+  void PrintStatus();
+  int CmdBench(int argc, char** argv);
+  int CmdDiag(int argc, char** argv);
+  int CmdModel(int argc, char** argv);
+  int CmdZero(int argc, char** argv);
+  int CmdScale(int argc, char** argv);
+  int CmdMitMode(int argc, char** argv);
+  int CmdWheelMap(int argc, char** argv);
+  int CmdImuMap(int argc, char** argv);
+  int CmdRunTimed(int argc, char** argv);
+  void DisarmAndStop();
+
+  std::array<LibXR::CAN*, kCanBusCount> can_{nullptr, nullptr, nullptr};
+  RemoteStateGetter remote_fn_ = nullptr;
+  void* remote_ctx_ = nullptr;
+
+  // 硬件映射参数（仅在未解锁态由 CLI 修改）
+  drivers::MitRange hip_range_{12.5f, 45.0f, 18.0f};
+  std::array<std::uint8_t, control::kRlNumHips> hip_ids_{5, 3, 4, 2};  // [LF, LR, RF, RR]
+  std::array<float, control::kRlNumHips> hip_signs_{-1.0f, -1.0f, 1.0f, 1.0f};
+  // 由实车 chassistest 站立标定值 {LF:32093, LR:28147, RF:33440, RR:37386} 与 nom_hips 推导的零点偏移
+  std::array<float, control::kRlNumHips> hip_zero_offsets_{0.1679f, -1.9874f, -0.1683f, 1.9870f};
+
+  std::array<std::uint8_t, control::kRlNumWheels> wheel_esc_ids_{2, 4};  // [L, R]
+  std::array<float, control::kRlNumWheels> wheel_signs_{1.0f, -1.0f};
+  float wheel_gear_ratio_ = drivers::kM3508WheelDefaultGearRatio;
+
+  drivers::ImuAxisMap imu_axis_map_{};
+  float teleop_max_vx_ = 1.2f;   // DS5 满杆前进速度 (m/s)
+  float teleop_max_wz_ = 2.5f;   // DS5 满杆转向角速度 (rad/s)
+  float teleop_max_dz_ = 0.04f;  // DS5 扳机高度调节量 (m)
+
+  // 运行时组件
+  RlPolicyRunner policy_runner_{};
+  control::MahonyAhrs ahrs_{};
+  control::RlChassisController controller_{};
+  MitExecMode mit_exec_mode_ = MitExecMode::kImpedance;
+
+  // 线程间同步与状态快照
+  mutable SemaphoreHandle_t spi_mutex_ = nullptr;
+  StaticSemaphore_t spi_mutex_buf_{};
+  mutable SemaphoreHandle_t ctrl_mutex_ = nullptr;
+  StaticSemaphore_t ctrl_mutex_buf_{};
+
+  TaskHandle_t task_handle_ = nullptr;
+  StaticTask_t task_tcb_{};
+  std::array<StackType_t, 2048> task_stack_{};
+
+  std::array<HipMotorFeedbackSlot, control::kRlNumHips> hip_slots_{};
+  std::array<WheelMotorFeedbackSlot, control::kRlNumWheels> wheel_slots_{};
+
+  ImuSnapshot imu_state_{};
+  TelemetrySnapshot telemetry_{};
+
+  bool bench_override_active_ = false;
+  std::uint32_t bench_end_ms_ = 0;
+  control::RlChassisCommand bench_cmd_{};
+
+  std::uint32_t warmup_ticks_remaining_ = 0;
+  std::uint32_t idle_ping_div_ = 0;
+  bool motors_hw_enabled_ = false;
+
+  std::atomic<bool> started_{false};
+  std::atomic<bool> armed_{false};
+  std::atomic<bool> disarm_cleanup_req_{false};
+  std::atomic<bool> imu_reinit_req_{false};
+  std::atomic<bool> imu_recal_req_{false};
+};
+
+}  // namespace mc02_rl

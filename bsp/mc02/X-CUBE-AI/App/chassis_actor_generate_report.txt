@@ -1,0 +1,311 @@
+ST Edge AI Core v2.2.0-20266 2adc00962
+Created date          : 2026-12-08 07:53:15
+Parameters            : generate -m /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/Models/chassis_actor_best.onnx --target stm32h7 --name chassis_actor -O time --c-api legacy -o /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App --workspace /tmp/stedgeai_ws_chassis
+
+Exec/report summary (generate)
+--------------------------------------------------------------------------------------------------------------------
+model file         :   /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/Models/chassis_actor_best.onnx   
+type               :   onnx                                                                                         
+c_name             :   chassis_actor                                                                                
+compression        :   lossless                                                                                     
+options            :   allocate-inputs, allocate-outputs                                                            
+optimization       :   time                                                                                         
+target/series      :   stm32h7                                                                                      
+workspace dir      :   /tmp/stedgeai_ws_chassis                                                                     
+output dir         :   /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App                              
+model_fmt          :   float                                                                                        
+model_name         :   chassis_actor_best                                                                           
+model_hash         :   0x0f5cc4528e79ab9986a852286e7d390d                                                           
+params #           :   77,718 items (303.59 KiB)                                                                    
+--------------------------------------------------------------------------------------------------------------------
+input 1/1          :   'obs', f32(1x125), 500 Bytes, activations                                                    
+output 1/1         :   'action', f32(1x6), 24 Bytes, activations                                                    
+macc               :   84,818                                                                                       
+weights (ro)       :   310,872 B (303.59 KiB) (1 segment)                                                           
+activations (rw)   :   1,536 B (1.50 KiB) (1 segment) *                                                             
+ram (total)        :   1,536 B (1.50 KiB) = 1,536 + 0 + 0                                                           
+--------------------------------------------------------------------------------------------------------------------
+(*) 'input'/'output' buffers are allocated in the activations buffer
+
+Model name - chassis_actor_best
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+m_id   layer (type,original)                                oshape          param/size           macc                     connected to   | c_size            c_macc             c_type                 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+1      net_encoder_0_weight (Placeholder, Gemm)             [b:128,c:125]   16,000/64,000                                                | +512(+0.8%)       +16,128(+100.0%)   Dense_[0]              
+       net_encoder_0_bias (Placeholder, Gemm)               [b:128]         128/512                                                      | -512(-100.0%)                        
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+3      net_encoder_2_weight (Placeholder, Gemm)             [b:64,c:128]    8,192/32,768                                                 | +256(+0.8%)       +8,256(+100.0%)    Dense_[2]              
+       net_encoder_2_bias (Placeholder, Gemm)               [b:64]          64/256                                                       | -256(-100.0%)                        
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+5      net_encoder_4_weight (Placeholder, Gemm)             [b:16,c:64]     1,024/4,096                                                  | +64(+1.6%)        +1,040(+100.0%)    Dense_[4]              
+       net_encoder_4_bias (Placeholder, Gemm)               [b:16]          16/64                                                        | -64(-100.0%)                         
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+12     net_actor_0_weight (Placeholder, Gemm)               [b:256,c:41]    10,496/41,984                                                | +1,024(+2.4%)     +10,752(+100.0%)   Dense_[7]              
+       net_actor_0_bias (Placeholder, Gemm)                 [b:256]         256/1,024                                                    | -1,024(-100.0%)                      
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+14     net_actor_2_weight (Placeholder, Gemm)               [b:128,c:256]   32,768/131,072                                               | +512(+0.4%)       +32,896(+100.0%)   Dense_[9]              
+       net_actor_2_bias (Placeholder, Gemm)                 [b:128]         128/512                                                      | -512(-100.0%)                        
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+16     net_actor_4_weight (Placeholder, Gemm)               [b:64,c:128]    8,192/32,768                                                 | +256(+0.8%)       +8,256(+100.0%)    Dense_[11]             
+       net_actor_4_bias (Placeholder, Gemm)                 [b:64]          64/256                                                       | -256(-100.0%)                        
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+18     net_actor_6_weight (Placeholder, Gemm)               [b:6,c:64]      384/1,536                                                    | +24(+1.6%)        +390(+100.0%)      Dense_[13]             
+       net_actor_6_bias (Placeholder, Gemm)                 [b:6]           6/24                                                         | -24(-100.0%)                         
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+0      obs (Input, )                                        [b:1,c:125]                                                                  |                                      
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+1      _encoder_encoder_0..m_output_0 (Gemm, Gemm)          [b:1,c:128]                        16,128                              obs   |                   -16,128(-100.0%)   
+                                                                                                                  net_encoder_0_weight   | 
+                                                                                                                    net_encoder_0_bias   | 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+2      _encoder_encoder_1..u_output_0 (Nonlinearity, Elu)   [b:1,c:128]                         1,536   _encoder_encoder_0..m_output_0   |                   -128(-8.3%)        Nonlinearity_[1]       
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+3      _encoder_encoder_2..m_output_0 (Gemm, Gemm)          [b:1,c:64]                          8,256   _encoder_encoder_1..u_output_0   |                   -8,256(-100.0%)    
+                                                                                                                  net_encoder_2_weight   | 
+                                                                                                                    net_encoder_2_bias   | 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+4      _encoder_encoder_3..u_output_0 (Nonlinearity, Elu)   [b:1,c:64]                            768   _encoder_encoder_2..m_output_0   |                   -64(-8.3%)         Nonlinearity_[3]       
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+5      _encoder_encoder_4..m_output_0 (Gemm, Gemm)          [b:1,c:16]                          1,040   _encoder_encoder_3..u_output_0   |                   -1,040(-100.0%)    
+                                                                                                                  net_encoder_4_weight   | 
+                                                                                                                    net_encoder_4_bias   | 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+10     _Slice_output_0 (Slice, Slice)                       [b:1,c:25]                                                             obs   |                                      Slice_[5]              
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+11     _Concat_output_0 (Concat, Concat)                    [b:1,c:41]                                                 _Slice_output_0   |                                      Concat_[6]             
+                                                                                                        _encoder_encoder_4..m_output_0   | 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+12     _actor_actor_0_Gemm_output_0 (Gemm, Gemm)            [b:1,c:256]                        10,752                 _Concat_output_0   |                   -10,752(-100.0%)   
+                                                                                                                    net_actor_0_weight   | 
+                                                                                                                      net_actor_0_bias   | 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+13     _actor_actor_1_Elu_output_0 (Nonlinearity, Elu)      [b:1,c:256]                         3,072     _actor_actor_0_Gemm_output_0   |                   -256(-8.3%)        Nonlinearity_[8]       
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+14     _actor_actor_2_Gemm_output_0 (Gemm, Gemm)            [b:1,c:128]                        32,896      _actor_actor_1_Elu_output_0   |                   -32,896(-100.0%)   
+                                                                                                                    net_actor_2_weight   | 
+                                                                                                                      net_actor_2_bias   | 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+15     _actor_actor_3_Elu_output_0 (Nonlinearity, Elu)      [b:1,c:128]                         1,536     _actor_actor_2_Gemm_output_0   |                   -128(-8.3%)        Nonlinearity_[10]      
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+16     _actor_actor_4_Gemm_output_0 (Gemm, Gemm)            [b:1,c:64]                          8,256      _actor_actor_3_Elu_output_0   |                   -8,256(-100.0%)    
+                                                                                                                    net_actor_4_weight   | 
+                                                                                                                      net_actor_4_bias   | 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+17     _actor_actor_5_Elu_output_0 (Nonlinearity, Elu)      [b:1,c:64]                            768     _actor_actor_4_Gemm_output_0   |                   -64(-8.3%)         Nonlinearity_[12]      
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+18     _actor_actor_6_Gemm_output_0 (Gemm, Gemm)            [b:1,c:6]                             390      _actor_actor_5_Elu_output_0   |                   -390(-100.0%)      
+                                                                                                                    net_actor_6_weight   | 
+                                                                                                                      net_actor_6_bias   | 
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+19     action (Nonlinearity, Tanh)                          [b:1,c:6]                              60     _actor_actor_6_Gemm_output_0   |                                      Nonlinearity_[o][14]   
+------ ---------------------------------------------------- --------------- ---------------- -------- -------------------------------- --- ----------------- ------------------ ---------------------- 
+model/c-model: macc=85,458/84,818 -640(-0.7%) weights=310,872/310,872  activations=--/1,536 io=--/0
+
+
+
+Generated C-graph summary
+------------------------------------------------------------------------------------------------------------------------
+model name            : chassis_actor_best
+c-name                : chassis_actor
+c-node #              : 15
+c-array #             : 30
+activations size      : 1536 (1 segment)
+weights size          : 310872 (1 segment)
+macc                  : 84818
+inputs                : ['obs_output']
+outputs               : ['action_output']
+
+C-Arrays (30)
+------ ------------------------------------------ -------------- ------------------------- ------------- --------- 
+c_id   name (*_array)                             item/size      domain/mem-pool           c-type        comment   
+------ ------------------------------------------ -------------- ------------------------- ------------- --------- 
+0      _Concat_output_0_output                    41/164         activations/**default**   float                   
+1      _Slice_output_0_output                     25/100         activations/**default**   float                   
+2      _actor_actor_0_Gemm_output_0_bias          256/1024       weights/weights           const float             
+3      _actor_actor_0_Gemm_output_0_output        256/1024       activations/**default**   float                   
+4      _actor_actor_0_Gemm_output_0_weights       10496/41984    weights/weights           const float             
+5      _actor_actor_1_Elu_output_0_output         256/1024       activations/**default**   float                   
+6      _actor_actor_2_Gemm_output_0_bias          128/512        weights/weights           const float             
+7      _actor_actor_2_Gemm_output_0_output        128/512        activations/**default**   float                   
+8      _actor_actor_2_Gemm_output_0_weights       32768/131072   weights/weights           const float             
+9      _actor_actor_3_Elu_output_0_output         128/512        activations/**default**   float                   
+10     _actor_actor_4_Gemm_output_0_bias          64/256         weights/weights           const float             
+11     _actor_actor_4_Gemm_output_0_output        64/256         activations/**default**   float                   
+12     _actor_actor_4_Gemm_output_0_weights       8192/32768     weights/weights           const float             
+13     _actor_actor_5_Elu_output_0_output         64/256         activations/**default**   float                   
+14     _actor_actor_6_Gemm_output_0_bias          6/24           weights/weights           const float             
+15     _actor_actor_6_Gemm_output_0_output        6/24           activations/**default**   float                   
+16     _actor_actor_6_Gemm_output_0_weights       384/1536       weights/weights           const float             
+17     _encoder_encoder_0_Gemm_output_0_bias      128/512        weights/weights           const float             
+18     _encoder_encoder_0_Gemm_output_0_output    128/512        activations/**default**   float                   
+19     _encoder_encoder_0_Gemm_output_0_weights   16000/64000    weights/weights           const float             
+20     _encoder_encoder_1_Elu_output_0_output     128/512        activations/**default**   float                   
+21     _encoder_encoder_2_Gemm_output_0_bias      64/256         weights/weights           const float             
+22     _encoder_encoder_2_Gemm_output_0_output    64/256         activations/**default**   float                   
+23     _encoder_encoder_2_Gemm_output_0_weights   8192/32768     weights/weights           const float             
+24     _encoder_encoder_3_Elu_output_0_output     64/256         activations/**default**   float                   
+25     _encoder_encoder_4_Gemm_output_0_bias      16/64          weights/weights           const float             
+26     _encoder_encoder_4_Gemm_output_0_output    16/64          activations/**default**   float                   
+27     _encoder_encoder_4_Gemm_output_0_weights   1024/4096      weights/weights           const float             
+28     action_output                              6/24           activations/**default**   float         /output   
+29     obs_output                                 125/500        activations/**default**   float         /input    
+------ ------------------------------------------ -------------- ------------------------- ------------- --------- 
+
+C-Layers (15)
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+c_id   name (*_layer)                     id   layer_type      macc    rom      tensors                                       shape (array id)    
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+0      _encoder_encoder_0_Gemm_output_0   1    Dense           16128   64512    I: obs_output                                 f32(1x125) (29)     
+                                                                                W: _encoder_encoder_0_Gemm_output_0_weights   f32(128x125) (19)   
+                                                                                W: _encoder_encoder_0_Gemm_output_0_bias      f32(128) (17)       
+                                                                                O: _encoder_encoder_0_Gemm_output_0_output    f32(1x128) (18)     
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+1      _encoder_encoder_1_Elu_output_0    2    Nonlinearity    1408    0        I: _encoder_encoder_0_Gemm_output_0_output    f32(1x128) (18)     
+                                                                                O: _encoder_encoder_1_Elu_output_0_output     f32(1x128) (20)     
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+2      _encoder_encoder_2_Gemm_output_0   3    Dense           8256    33024    I: _encoder_encoder_1_Elu_output_0_output     f32(1x128) (20)     
+                                                                                W: _encoder_encoder_2_Gemm_output_0_weights   f32(64x128) (23)    
+                                                                                W: _encoder_encoder_2_Gemm_output_0_bias      f32(64) (21)        
+                                                                                O: _encoder_encoder_2_Gemm_output_0_output    f32(1x64) (22)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+3      _encoder_encoder_3_Elu_output_0    4    Nonlinearity    704     0        I: _encoder_encoder_2_Gemm_output_0_output    f32(1x64) (22)      
+                                                                                O: _encoder_encoder_3_Elu_output_0_output     f32(1x64) (24)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+4      _encoder_encoder_4_Gemm_output_0   5    Dense           1040    4160     I: _encoder_encoder_3_Elu_output_0_output     f32(1x64) (24)      
+                                                                                W: _encoder_encoder_4_Gemm_output_0_weights   f32(16x64) (27)     
+                                                                                W: _encoder_encoder_4_Gemm_output_0_bias      f32(16) (25)        
+                                                                                O: _encoder_encoder_4_Gemm_output_0_output    f32(1x16) (26)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+5      _Slice_output_0                    10   Slice           0       0        I: obs_output                                 f32(1x125) (29)     
+                                                                                O: _Slice_output_0_output                     f32(1x25) (1)       
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+6      _Concat_output_0                   11   Concat          0       0        I: _Slice_output_0_output                     f32(1x25) (1)       
+                                                                                I: _encoder_encoder_4_Gemm_output_0_output    f32(1x25) (1)       
+                                                                                O: _Concat_output_0_output                    f32(1x41) (0)       
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+7      _actor_actor_0_Gemm_output_0       12   Dense           10752   43008    I: _Concat_output_0_output                    f32(1x41) (0)       
+                                                                                W: _actor_actor_0_Gemm_output_0_weights       f32(256x41) (4)     
+                                                                                W: _actor_actor_0_Gemm_output_0_bias          f32(256) (2)        
+                                                                                O: _actor_actor_0_Gemm_output_0_output        f32(1x256) (3)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+8      _actor_actor_1_Elu_output_0        13   Nonlinearity    2816    0        I: _actor_actor_0_Gemm_output_0_output        f32(1x256) (3)      
+                                                                                O: _actor_actor_1_Elu_output_0_output         f32(1x256) (5)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+9      _actor_actor_2_Gemm_output_0       14   Dense           32896   131584   I: _actor_actor_1_Elu_output_0_output         f32(1x256) (5)      
+                                                                                W: _actor_actor_2_Gemm_output_0_weights       f32(128x256) (8)    
+                                                                                W: _actor_actor_2_Gemm_output_0_bias          f32(128) (6)        
+                                                                                O: _actor_actor_2_Gemm_output_0_output        f32(1x128) (7)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+10     _actor_actor_3_Elu_output_0        15   Nonlinearity    1408    0        I: _actor_actor_2_Gemm_output_0_output        f32(1x128) (7)      
+                                                                                O: _actor_actor_3_Elu_output_0_output         f32(1x128) (9)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+11     _actor_actor_4_Gemm_output_0       16   Dense           8256    33024    I: _actor_actor_3_Elu_output_0_output         f32(1x128) (9)      
+                                                                                W: _actor_actor_4_Gemm_output_0_weights       f32(64x128) (12)    
+                                                                                W: _actor_actor_4_Gemm_output_0_bias          f32(64) (10)        
+                                                                                O: _actor_actor_4_Gemm_output_0_output        f32(1x64) (11)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+12     _actor_actor_5_Elu_output_0        17   Nonlinearity    704     0        I: _actor_actor_4_Gemm_output_0_output        f32(1x64) (11)      
+                                                                                O: _actor_actor_5_Elu_output_0_output         f32(1x64) (13)      
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+13     _actor_actor_6_Gemm_output_0       18   Dense           390     1560     I: _actor_actor_5_Elu_output_0_output         f32(1x64) (13)      
+                                                                                W: _actor_actor_6_Gemm_output_0_weights       f32(6x64) (16)      
+                                                                                W: _actor_actor_6_Gemm_output_0_bias          f32(6) (14)         
+                                                                                O: _actor_actor_6_Gemm_output_0_output        f32(1x6) (15)       
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+14     action                             19   Nonlinearity    60      0        I: _actor_actor_6_Gemm_output_0_output        f32(1x6) (15)       
+                                                                                O: action_output                              f32(1x6) (28)       
+------ ---------------------------------- ---- --------------- ------- -------- --------------------------------------------- ------------------- 
+
+
+
+Number of operations per c-layer
+------- ------ ----------------------------------------------- -------- -------------- 
+c_id    m_id   name (type)                                          #op           type 
+------- ------ ----------------------------------------------- -------- -------------- 
+0       1      _encoder_encoder_0..m_output_0 (Dense)            16,128   smul_f32_f32 
+1       2      _encoder_encoder_1..u_output_0 (Nonlinearity)      1,408     op_f32_f32 
+2       3      _encoder_encoder_2..m_output_0 (Dense)             8,256   smul_f32_f32 
+3       4      _encoder_encoder_3..u_output_0 (Nonlinearity)        704     op_f32_f32 
+4       5      _encoder_encoder_4..m_output_0 (Dense)             1,040   smul_f32_f32 
+5       10     _Slice_output_0 (Slice)                                0   smul_f32_f32 
+6       11     _Concat_output_0 (Concat)                              0   smul_f32_f32 
+7       12     _actor_actor_0_Gemm_output_0 (Dense)              10,752   smul_f32_f32 
+8       13     _actor_actor_1_Elu_output_0 (Nonlinearity)         2,816     op_f32_f32 
+9       14     _actor_actor_2_Gemm_output_0 (Dense)              32,896   smul_f32_f32 
+10      15     _actor_actor_3_Elu_output_0 (Nonlinearity)         1,408     op_f32_f32 
+11      16     _actor_actor_4_Gemm_output_0 (Dense)               8,256   smul_f32_f32 
+12      17     _actor_actor_5_Elu_output_0 (Nonlinearity)           704     op_f32_f32 
+13      18     _actor_actor_6_Gemm_output_0 (Dense)                 390   smul_f32_f32 
+14      19     action (Nonlinearity)                                 60     op_f32_f32 
+------- ------ ----------------------------------------------- -------- -------------- 
+total                                                            84,818 
+
+Number of operation types
+---------------- -------- ----------- 
+operation type          #           % 
+---------------- -------- ----------- 
+smul_f32_f32       77,718       91.6% 
+op_f32_f32          7,100        8.4% 
+
+Complexity report (model)
+------ --------------------------------- ------------------------- ------------------------- ------ 
+m_id   name                              c_macc                    c_rom                     c_id   
+------ --------------------------------- ------------------------- ------------------------- ------ 
+1      net_encoder_0_weight              ||||||||          19.0%   ||||||||          20.8%   [0]    
+3      net_encoder_2_weight              ||||               9.7%   ||||              10.6%   [2]    
+5      net_encoder_4_weight              |                  1.2%   |                  1.3%   [4]    
+12     net_actor_0_weight                |||||             12.7%   |||||             13.8%   [7]    
+14     net_actor_2_weight                ||||||||||||||||  38.8%   ||||||||||||||||  42.3%   [9]    
+16     net_actor_4_weight                ||||               9.7%   ||||              10.6%   [11]   
+18     net_actor_6_weight                |                  0.5%   |                  0.5%   [13]   
+2      _encoder_encoder_1_Elu_output_0   |                  1.7%   |                  0.0%   [1]    
+4      _encoder_encoder_3_Elu_output_0   |                  0.8%   |                  0.0%   [3]    
+10     _Slice_output_0                   |                  0.0%   |                  0.0%   [5]    
+11     _Concat_output_0                  |                  0.0%   |                  0.0%   [6]    
+13     _actor_actor_1_Elu_output_0       ||                 3.3%   |                  0.0%   [8]    
+15     _actor_actor_3_Elu_output_0       |                  1.7%   |                  0.0%   [10]   
+17     _actor_actor_5_Elu_output_0       |                  0.8%   |                  0.0%   [12]   
+19     action                            |                  0.1%   |                  0.0%   [14]   
+------ --------------------------------- ------------------------- ------------------------- ------ 
+macc=84,818 weights=310,872 act=1,536 ram_io=0
+ 
+ Requested memory size by section - "stm32h7" target
+ ------------------------------ -------- --------- ------- ------- 
+ module                             text    rodata    data     bss 
+ ------------------------------ -------- --------- ------- ------- 
+ NetworkRuntime1020_CM7_GCC.a      9,076         0       0       0 
+ chassis_actor.o                     848       273   3,860     204 
+ chassis_actor_data.o                 48        16      88       0 
+ lib (toolchain)*                  1,208       340       0       0 
+ ------------------------------ -------- --------- ------- ------- 
+ RT total**                       11,180       629   3,948     204 
+ ------------------------------ -------- --------- ------- ------- 
+ weights                               0   310,872       0       0 
+ activations                           0         0       0   1,536 
+ io                                    0         0       0       0 
+ ------------------------------ -------- --------- ------- ------- 
+ TOTAL                            11,180   311,501   3,948   1,740 
+ ------------------------------ -------- --------- ------- ------- 
+ *  toolchain objects (libm/libgcc*)
+ ** RT AI runtime objects (kernels+infrastructure)
+  
+  Summary - "stm32h7" target
+  --------------------------------------------------
+               FLASH (ro)     %*   RAM (rw)       % 
+  --------------------------------------------------
+  RT total         15,757   4.8%      4,152   73.0% 
+  --------------------------------------------------
+  TOTAL           326,629             5,688         
+  --------------------------------------------------
+  *  rt/total
+
+
+Generated files (7)
+--------------------------------------------------------------------------------------------- 
+/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_data_params.h   
+/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_data_params.c   
+/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_data.h          
+/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_data.c          
+/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_config.h        
+/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor.h               
+/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor.c               

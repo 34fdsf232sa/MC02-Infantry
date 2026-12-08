@@ -45,12 +45,18 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    ${CMAKE_CURRENT_LIST_DIR}/../../control/src/five_bar_leg.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../control/src/mahony_ahrs.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../control/src/rl_chassis_controller.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../drivers/src/bmi088_codec.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../drivers/src/dji_motor.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../drivers/src/mit_motor.cpp
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
+    ${CMAKE_CURRENT_LIST_DIR}/../../control/include
     ${CMAKE_CURRENT_LIST_DIR}/../../drivers/include
 )
 
@@ -71,3 +77,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
 # Add LibXR
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/LibXR.CMake)
+
+# Add STM32Cube.AI (X-CUBE-AI 10.2) RL policy networks
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/CubeAI.cmake)
+
