@@ -8,12 +8,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # control/：纯算法层，固件和主机单测共用同一份源码
 add_library(control STATIC
   control/src/five_bar_leg.cpp
+  control/src/mahony_ahrs.cpp
+  control/src/rl_chassis_controller.cpp
 )
 target_include_directories(control PUBLIC control/include)
 target_compile_options(control PRIVATE -Wall -Wextra -Wpedantic -Wdouble-promotion -Wshadow)
 
 # drivers/：外设协议编解码（CAN 帧打包/解包），同样无硬件依赖
 add_library(drivers STATIC
+  drivers/src/bmi088_codec.cpp
+  drivers/src/dji_motor.cpp
   drivers/src/mit_motor.cpp
 )
 target_include_directories(drivers PUBLIC drivers/include)
@@ -24,7 +28,14 @@ option(MC02_BUILD_TESTS "Build host unit tests" ON)
 if(MC02_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   enable_testing()
   find_package(GTest REQUIRED)
-  add_executable(control_tests tests/test_five_bar_leg.cpp tests/test_mit_motor.cpp tests/test_can_monitor.cpp)
+  add_executable(control_tests
+    tests/test_five_bar_leg.cpp
+    tests/test_mit_motor.cpp
+    tests/test_can_monitor.cpp
+    tests/test_dji_and_bmi088.cpp
+    tests/test_mahony_ahrs.cpp
+    tests/test_rl_chassis_controller.cpp
+  )
   target_include_directories(control_tests PRIVATE tests)
   target_link_libraries(control_tests PRIVATE control drivers GTest::gtest GTest::gtest_main)
   include(GoogleTest)

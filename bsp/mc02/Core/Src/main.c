@@ -60,12 +60,64 @@
 void SystemClock_Config(void);
 void MX_FREERTOS_Init(void);
 /* USER CODE BEGIN PFP */
-
+static void MC02_MPU_Config(void);
+static void MC02_EnableCpuPerfFeatures(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void MC02_MPU_Config(void)
+{
+  MPU_Region_InitTypeDef mpu = {0};
 
+  HAL_MPU_Disable();
+
+  /* 将 DMA/BDMA 使用的 AXI SRAM (RAM_D1: 0x24000000, 320KB = 256KB + 64KB)、
+   * RAM_D2 (0x30000000, 32KB) 与 RAM_D3 (0x38000000, 16KB) 配置为 Normal Non-Cacheable
+   * (TEX=1, C=0, B=0, S=0)，使开启 D-Cache 加速 Flash 权重与算法的同时彻底消除 DMA 伪共享风险。
+   * DTCMRAM (0x20000000, 128KB) 走内核 TCM 总线，天然零等待且不经 D-Cache。 */
+  mpu.Enable = MPU_REGION_ENABLE;
+  mpu.SubRegionDisable = 0x00;
+  mpu.TypeExtField = MPU_TEX_LEVEL1;
+  mpu.AccessPermission = MPU_REGION_FULL_ACCESS;
+  mpu.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;
+  mpu.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
+  mpu.IsCacheable = MPU_ACCESS_NOT_CACHEABLE;
+  mpu.IsBufferable = MPU_ACCESS_NOT_BUFFERABLE;
+
+  mpu.Number = MPU_REGION_NUMBER0;
+  mpu.BaseAddress = 0x24000000UL;
+  mpu.Size = MPU_REGION_SIZE_256KB;
+  HAL_MPU_ConfigRegion(&mpu);
+
+  mpu.Number = MPU_REGION_NUMBER1;
+  mpu.BaseAddress = 0x24040000UL;
+  mpu.Size = MPU_REGION_SIZE_64KB;
+  HAL_MPU_ConfigRegion(&mpu);
+
+  mpu.Number = MPU_REGION_NUMBER2;
+  mpu.BaseAddress = 0x30000000UL;
+  mpu.Size = MPU_REGION_SIZE_32KB;
+  HAL_MPU_ConfigRegion(&mpu);
+
+  mpu.Number = MPU_REGION_NUMBER3;
+  mpu.BaseAddress = 0x38000000UL;
+  mpu.Size = MPU_REGION_SIZE_16KB;
+  HAL_MPU_ConfigRegion(&mpu);
+
+  HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+}
+
+static void MC02_EnableCpuPerfFeatures(void)
+{
+  SCB_EnableICache();
+  SCB_EnableDCache();
+
+  /* 启用 DWT CYCCNT 周期计数器，供神经网络推理微秒级耗时测量 */
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CYCCNT = 0U;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
 /* USER CODE END 0 */
 
 /**
@@ -75,7 +127,8 @@ void MX_FREERTOS_Init(void);
 int main(void)
 {
   /* USER CODE BEGIN 1 */
-
+  MC02_MPU_Config();
+  MC02_EnableCpuPerfFeatures();
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -91,7 +144,7 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-
+  __HAL_RCC_CRC_CLK_ENABLE();
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */

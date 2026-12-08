@@ -28,8 +28,10 @@ using namespace LibXR;
 #include <string_view>
 
 #include "FreeRTOS.h"
+#include "chassis_balance_app.hpp"
 #include "drivers/can_monitor.hpp"
 #include "drivers/mit_motor.hpp"
+#include "ds5_remote/mc02_receiver.hpp"
 
 extern FDCAN_HandleTypeDef hfdcan1;
 extern FDCAN_HandleTypeDef hfdcan2;
@@ -41,6 +43,7 @@ namespace {
 constexpr std::size_t kCanBuses = 3;
 drivers::CanMonitor<kCanBuses, 16> g_can_monitor;
 volatile std::uint32_t g_mi_seen_mask[kCanBuses] = {0, 0, 0};
+mc02_rl::ChassisBalanceApp g_chassis_balance;
 
 // 每条总线一个长期有效的上下文（回调里拿到的指针必须一直有效）
 struct CanBusCtx {
@@ -50,11 +53,14 @@ CanBusCtx g_can_ctx[kCanBuses] = {{0}, {1}, {2}};
 
 void OnCanFrame(bool /*in_isr*/, CanBusCtx* ctx, const LibXR::CAN::ClassicPack& p) {
   const bool ext = (p.type == LibXR::CAN::Type::EXTENDED);
-  if (!ext && p.id == 0x006 && p.dlc >= 1) {
+  const std::uint8_t dlc = p.dlc <= 8 ? p.dlc : 8;
+  const std::uint32_t now_ms =
+      static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+  if (!ext && p.id == 0x006 && dlc >= 1) {
     g_mi_seen_mask[ctx->bus] |= (1u << (p.data[0] & 0x0Fu));
   }
-  g_can_monitor.OnFrame(ctx->bus, p.id, ext, p.data, p.dlc <= 8 ? p.dlc : 8,
-                        static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds()));
+  g_can_monitor.OnFrame(ctx->bus, p.id, ext, p.data, dlc, now_ms);
+  g_chassis_balance.OnCanIsr(ctx->bus, p.id, ext, p.data, dlc, now_ms);
 }
 
 // DJI C620/C610 反馈帧（标准帧 0x201..0x208）：
@@ -1399,6 +1405,7 @@ int SelfTestCommand(SelfTestContext* ctx, int /*argc*/, char** /*argv*/) {
       static_cast<unsigned>(xPortGetFreeHeapSize()));
 
   // 2) 板载 BMI088 (SPI2, ACC_CS=PC0, GYRO_CS=PC3)
+  const bool spi2_locked = g_chassis_balance.AcquireSpi2(100);
   auto spi_xfer = [](GPIO_TypeDef* port, uint16_t pin, const uint8_t* tx, uint8_t* rx, uint16_t n) {
     HAL_GPIO_WritePin(port, pin, GPIO_PIN_RESET);
     const HAL_StatusTypeDef st = HAL_SPI_TransmitReceive(&hspi2, const_cast<uint8_t*>(tx), rx, n, 50);
@@ -1438,6 +1445,9 @@ int SelfTestCommand(SelfTestContext* ctx, int /*argc*/, char** /*argv*/) {
   const int16_t gx = static_cast<int16_t>((g_rx[2] << 8) | g_rx[1]);
   const int16_t gy = static_cast<int16_t>((g_rx[4] << 8) | g_rx[3]);
   const int16_t gz = static_cast<int16_t>((g_rx[6] << 8) | g_rx[5]);
+  if (spi2_locked) {
+    g_chassis_balance.ReleaseSpi2(true);
+  }
 
   STDIO::Printf<"BMI088 ACC : %s ID=0x%02X(预期0x1E) raw=(%d, %d, %d)\r\n">(
       (acc_ok && acc_id == 0x1E) ? "OK" : "FAIL", acc_id, ax, ay, az);
@@ -1569,6 +1579,156 @@ int HtCommand(Send0Context* ctx, int argc, char** argv) {
   SendExt(can, tx_id, stop_frame, 2);
   STDIO::Printf<"已停止高擎电机 %d\r\n">(id);
   return 0;
+}
+
+struct Ds5Context {
+  STM32UART* uart = nullptr;
+  STM32UART* uart_alt = nullptr;
+  STM32UART* all_uarts[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+  const char* all_names[5] = {"uart7", "usart10", "usart1", "usart2", "usart3"};
+  const char* active_name = "uart7";
+  ds5_remote::Receiver rx{};
+  ds5_remote::Receiver rx_alt{};
+  std::uint32_t rx_bytes = 0;
+  std::uint32_t tx_frames = 0;
+  std::uint32_t last_fb_ms = 0;
+  std::uint8_t fb_seq = 0;
+  bool led_override = false;
+  std::uint8_t ov_r = 0;
+  std::uint8_t ov_g = 180;
+  std::uint8_t ov_b = 255;
+  std::uint8_t ov_rw = 0;
+  std::uint8_t ov_rs = 0;
+};
+
+void Ds5PollTask(Ds5Context* ctx) {
+  if (!ctx || !ctx->uart) return;
+  const std::uint32_t now = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+
+  auto drain = [&](STM32UART* u, ds5_remote::Receiver& rcv, bool count_bytes) {
+    if (!u) return;
+    while (true) {
+      const std::size_t avail = u->read_port_->Size();
+      if (avail == 0) break;
+      std::uint8_t buf[64];
+      const std::size_t n = avail < sizeof(buf) ? avail : sizeof(buf);
+      static ReadOperation op_read_noblock;
+      if (u->Read({buf, n}, op_read_noblock, false) != ErrorCode::OK) break;
+      if (count_bytes) ctx->rx_bytes += static_cast<std::uint32_t>(n);
+      rcv.FeedBytes(buf, n, now);
+    }
+  };
+
+  drain(ctx->uart, ctx->rx, true);
+  if (ctx->uart_alt && ctx->rx.ValidFrames() == 0) {
+    drain(ctx->uart_alt, ctx->rx_alt, false);
+    if (ctx->rx_alt.ValidFrames() > 0) {
+      ctx->uart = ctx->uart_alt;
+      ctx->uart_alt = nullptr;
+      ctx->rx = ctx->rx_alt;
+      ctx->active_name = "usart10";
+    }
+  }
+
+  if ((now - ctx->last_fb_ms) >= 20u) {
+    ctx->last_fb_ms = now;
+    const ds5_remote::RemoteState st = ctx->rx.Snapshot(now);
+    std::uint8_t r = 0, g = 180, b = 255, rw = 0, rs = 0;
+    if (ctx->led_override) {
+      r = ctx->ov_r;
+      g = ctx->ov_g;
+      b = ctx->ov_b;
+      rw = ctx->ov_rw;
+      rs = ctx->ov_rs;
+    } else if (st.enabled) {
+      r = 0;
+      g = 255;
+      b = 80;
+    } else if (!st.online) {
+      r = 255;
+      g = 60;
+      b = 0;
+    }
+    const auto fb = ds5_remote::Receiver::EncodeFeedback(ctx->fb_seq++, r, g, b, rw, rs, 0);
+    static WriteOperation op_write_noblock;
+    if (ctx->uart->Write({fb.data(), fb.size()}, op_write_noblock, false) == ErrorCode::OK) {
+      ++ctx->tx_frames;
+    }
+  }
+}
+
+void PrintDs5Snapshot(const Ds5Context& ctx, std::uint32_t now) {
+  const ds5_remote::RemoteState s = ctx.rx.Snapshot(now);
+  STDIO::Printf<"ds5[%s]: rx_bytes=%lu valid=%lu crc_err=%lu tx_fb=%lu | online=%d bt=%d en=%d\r\n">(
+      ctx.active_name,
+      static_cast<unsigned long>(ctx.rx_bytes),
+      static_cast<unsigned long>(ctx.rx.ValidFrames()),
+      static_cast<unsigned long>(ctx.rx.CrcErrors()),
+      static_cast<unsigned long>(ctx.tx_frames),
+      s.online ? 1 : 0, s.bt_connected ? 1 : 0, s.enabled ? 1 : 0);
+  STDIO::Printf<"  L=(%.2f, %.2f) R=(%.2f, %.2f) L2=%.2f R2=%.2f btn=0x%04x bat=%u\r\n">(
+      static_cast<double>(s.lx), static_cast<double>(s.ly),
+      static_cast<double>(s.rx), static_cast<double>(s.ry),
+      static_cast<double>(s.l2), static_cast<double>(s.r2),
+      static_cast<unsigned>(s.buttons), static_cast<unsigned>(s.battery));
+}
+
+int Ds5Command(Ds5Context* ctx, int argc, char** argv) {
+  if (!ctx) return -1;
+  const std::uint32_t now = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+
+  if (argc >= 2 && std::string_view(argv[1]) == "probe") {
+    for (int i = 0; i < 5; ++i) {
+      const std::size_t sz = ctx->all_uarts[i] ? ctx->all_uarts[i]->read_port_->Size() : 0;
+      STDIO::Printf<"  %s: rx_queued=%lu\r\n">(ctx->all_names[i], static_cast<unsigned long>(sz));
+    }
+    return 0;
+  }
+
+  if (argc >= 2 && std::string_view(argv[1]) == "watch") {
+    int sec = (argc >= 3) ? std::atoi(argv[2]) : 5;
+    if (sec < 1) sec = 1;
+    if (sec > 30) sec = 30;
+    const std::uint32_t t0 = now;
+    while ((static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds()) - t0) <
+           static_cast<std::uint32_t>(sec * 1000)) {
+      PrintDs5Snapshot(*ctx, static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds()));
+      Thread::Sleep(100);
+    }
+    return 0;
+  }
+
+  if (argc >= 5 && std::string_view(argv[1]) == "led") {
+    ctx->led_override = true;
+    ctx->ov_r = static_cast<std::uint8_t>(std::atoi(argv[2]));
+    ctx->ov_g = static_cast<std::uint8_t>(std::atoi(argv[3]));
+    ctx->ov_b = static_cast<std::uint8_t>(std::atoi(argv[4]));
+    ctx->ov_rw = (argc >= 6) ? static_cast<std::uint8_t>(std::atoi(argv[5])) : 0;
+    ctx->ov_rs = (argc >= 7) ? static_cast<std::uint8_t>(std::atoi(argv[6])) : 0;
+    STDIO::Printf<"ds5 led override: rgb=(%u,%u,%u) rumble=(%u,%u)\r\n">(
+        ctx->ov_r, ctx->ov_g, ctx->ov_b, ctx->ov_rw, ctx->ov_rs);
+    return 0;
+  }
+
+  if (argc >= 2 && std::string_view(argv[1]) == "auto") {
+    ctx->led_override = false;
+    STDIO::Printf<"ds5 led auto mode\r\n">();
+    return 0;
+  }
+
+  PrintDs5Snapshot(*ctx, now);
+  return 0;
+}
+
+ds5_remote::RemoteState ReadDs5ForBalance(void* ctx, std::uint32_t now_ms) {
+  const auto* ds5 = static_cast<const Ds5Context*>(ctx);
+  if (ds5 == nullptr) {
+    return ds5_remote::RemoteState{};
+  }
+  taskENTER_CRITICAL();
+  const ds5_remote::RemoteState st = ds5->rx.Snapshot(now_ms);
+  taskEXIT_CRITICAL();
+  return st;
 }
 }  // namespace
 /* User Code End 1 */
@@ -1782,6 +1942,18 @@ extern "C" void app_main(void) {
 
   static auto ht_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("ht", HtCommand, &send0_ctx);
   ramfs.Add(ht_cmd);
+
+  static Ds5Context ds5_ctx{&uart7, &usart10, {&uart7, &usart10, &usart1, &usart2, &usart3}};
+  auto ds5_task = Timer::CreateTask(Ds5PollTask, &ds5_ctx, 2);
+  Timer::Add(ds5_task);
+  Timer::Start(ds5_task);
+  static auto ds5_cmd = LibXR::RamFS::CreateCommand<Ds5Context*>("ds5", Ds5Command, &ds5_ctx);
+  ramfs.Add(ds5_cmd);
+
+  g_chassis_balance.Start(&fdcan1, &fdcan2, &fdcan3, &ReadDs5ForBalance, &ds5_ctx);
+  static auto rl_cmd = LibXR::RamFS::CreateCommand<mc02_rl::ChassisBalanceApp*>(
+      "rl", mc02_rl::ChassisBalanceApp::CliCommand, &g_chassis_balance);
+  ramfs.Add(rl_cmd);
 
   while(true) {
     Thread::Sleep(UINT32_MAX);
