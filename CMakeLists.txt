@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # control/：纯算法层，固件和主机单测共用同一份源码
 add_library(control STATIC
   control/src/five_bar_leg.cpp
+  control/src/full_actor_v4.cpp
+  control/src/full_actor_v4_weights.cpp
   control/src/mahony_ahrs.cpp
   control/src/rl_chassis_controller.cpp
 )

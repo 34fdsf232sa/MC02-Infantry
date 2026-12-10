@@ -23,18 +23,24 @@ RlChassisParams PresetRlChassisParams(RlModelKind kind) {
   RlChassisParams p{};
   p.model_kind = kind;
   if (kind == RlModelKind::kFullVehicle) {
-    // 严格对应 balance_full_vehicle_description/training/full_vehicle_env.py
+    // 严格对应 MC02-Infantry-RL v4_20guide_wheels_6dof（0 N 无气弹簧 + 20 导轮）
     p.envelope_mode = RlEnvelopeMode::kLinearSymmetric;
     p.nom_hips = {0.42463930f, -0.22568461f, 0.42415699f, -0.22522276f};
-    p.hip_ff = {-1.18091721f, 0.35295253f, -0.70977427f, -0.17828454f};
-    p.hip_kp = 52.0f;
-    p.hip_kd = 1.6f;
-    p.hip_span = 0.45f;
+    p.hip_ff = {2.4989f, -10.2442f, 2.4989f, -10.2442f};
+    p.height_scaled_hip_ff = true;
+    p.hip_kp = 80.0f;
+    p.hip_kd = 2.6f;
+    p.hip_span = 0.35f;
+    p.max_cmd_vx = 1.25f;
+    p.max_cmd_wz = 2.40f;
+    p.min_cmd_dz = -0.06f;
+    p.max_cmd_dz = 0.06f;
   } else {
     // 严格对应 balance_chassis_description/training/multiscene_env.py
     p.envelope_mode = RlEnvelopeMode::kDirectedCorner15;
     p.nom_hips = {0.425f, -0.225f, 0.425f, -0.225f};
     p.hip_ff = {5.2003270f, -5.7378668f, 5.1966265f, -5.7237352f};
+    p.height_scaled_hip_ff = false;
     p.hip_kp = 45.0f;
     p.hip_kd = 1.4f;
     p.hip_span = 0.45f;
@@ -51,7 +57,7 @@ std::size_t RlObsDim(RlModelKind kind) {
 }
 
 const char* RlModelKindName(RlModelKind kind) {
-  return kind == RlModelKind::kFullVehicle ? "full_actor(145D)" : "chassis_actor(125D)";
+  return kind == RlModelKind::kFullVehicle ? "full_actor_v4(145D,0N)" : "chassis_actor(125D)";
 }
 
 const char* RlModeName(RlMode mode) {
@@ -355,9 +361,13 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
   out.hip_kp = params_.hip_kp * scale;
   out.hip_kd = params_.hip_kd * scale;
 
+  const float dz_clamped = Clamp(Sanitize(cmd.dz), params_.min_cmd_dz, params_.max_cmd_dz);
+  const float ff_scale =
+      params_.height_scaled_hip_ff ? Clamp(1.0f - 2.4f * dz_clamped, 0.70f, 1.30f) : 1.0f;
+
   for (std::size_t i = 0; i < kRlNumHips; ++i) {
     const float q_des = (1.0f - alpha) * q_start_[i] + alpha * rl_q_des[i];
-    const float ff = alpha * params_.hip_ff[i];
+    const float ff = alpha * params_.hip_ff[i] * ff_scale;
     out.q_hip_target[i] = q_des;
     out.tau_hip_ff[i] = Clamp(ff * scale, -params_.hw_hip_torque_limit, params_.hw_hip_torque_limit);
 

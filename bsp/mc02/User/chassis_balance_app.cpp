@@ -73,7 +73,7 @@ bool SendStdFrame(LibXR::CAN* can, std::uint32_t id, const drivers::CanPayload& 
 }  // namespace
 
 ChassisBalanceApp::ChassisBalanceApp()
-    : controller_(control::PresetRlChassisParams(control::RlModelKind::kChassisOnly)) {
+    : controller_(control::PresetRlChassisParams(control::RlModelKind::kFullVehicle)) {
   spi_mutex_ = xSemaphoreCreateMutexStatic(&spi_mutex_buf_);
   ctrl_mutex_ = xSemaphoreCreateMutexStatic(&ctrl_mutex_buf_);
 }

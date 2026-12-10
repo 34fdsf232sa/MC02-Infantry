@@ -1,9 +1,8 @@
 #pragma once
 
-// STM32Cube.AI (X-CUBE-AI 10.2) 双策略网络封装器（Cortex-M7 硬浮点 + DWT 微秒计时）。
-// 同时托管：
-//   1. chassis_actor (125D -> 6D, 77,718 参数, 303.59 KiB Flash, 1.50 KiB DTCM)
-//   2. full_actor    (145D -> 6D, 81,302 参数, 317.59 KiB Flash, 1.50 KiB DTCM)
+// 双策略网络封装器（Cortex-M7 硬浮点 + DWT 微秒计时）：
+//   1. chassis_actor    (X-CUBE-AI 125D -> 6D, 77,718 参数, 303.59 KiB Flash)
+//   2. full_actor_v4    (W8A16 纯 C++20 引擎 145D -> 6D, 20 导轮无气弹簧, 277.18 KiB Flash)
 
 #include <array>
 #include <cstddef>

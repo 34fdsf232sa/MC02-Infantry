@@ -64,6 +64,15 @@ cmake -S . -B build/m7 -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-cortex-m7.cmak
 cmake --build build/m7
 ```
 
+## v4-6dof 无气弹簧（20 导轮）车端强化学习部署说明
+
+- 默认策略已切换为 `full_actor_v4(145D,0N)`（[full_actor_v4.hpp](control/include/control/full_actor_v4.hpp) + [full_actor_v4_weights.cpp](control/src/full_actor_v4_weights.cpp)），与 `rl/`（`MC02-Infantry-RL` `v4_20guide_wheels_6dof` `#960` 冠军检查点：`525.64 / 95.0%`、`steps=87.5%`、`0 N` 气弹簧）参数完全对齐：`nom_hips = {0.4246, -0.2257, 0.4242, -0.2252}`、`hip_ff = {2.4989, -10.2442, 2.4989, -10.2442}`（随 `dz` 动态缩放）、`kp = 80.0`、`kd = 2.6`、`hip_span = 0.35`。
+- 针对 `STM32H723VGT6` 内部 `1,024 KiB` Flash 约束，采用纯 C++20 W8A16 行对称量化引擎配合 Cortex-M7 `SXTB16 + SMLAD` SIMD 加速（仅 `277.18 KiB` Flash 与 `~4.6 KiB` 静态缓冲，无需 ST Edge AI 即可将 27.1 万参数整车网络直跑 50 Hz）；与原始 FP32 ONNX 在 132 组测试样本上平均绝对误差 `0.00185`（最大 `0.01397`）。
+- 上车首测流程（USB CDC 终端）：
+  1. `rl status` / `rl bench 100`（确认单次推理耗时与输出维度）
+  2. `rl diag 5`（手推检查四髋、双轮及 BMI088 极性）
+  3. `rl scale 0.30` -> `rl mit imp` -> 架空调试确认安全后按 `rl arm` + DS5 `L1` 使能逐步上调 `scale` 至 `1.0`。
+
 ## 原 F4 代码中没有带过来的问题
 
 - `Get_Leg_Force` 用 J⁻¹ 求摆杆力，正确做法是 (Jᵀ)⁻¹。

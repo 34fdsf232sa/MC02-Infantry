@@ -4,6 +4,7 @@
 #include <cmath>
 #include <vector>
 
+#include "control/full_actor_v4.hpp"
 #include "control/rl_chassis_controller.hpp"
 
 namespace {
@@ -196,4 +197,65 @@ TEST(RlChassisController, SafetyFaultLatchesZeroTorqueUntilDeadmanReleased) {
   cmd.enabled = true;
   auto out_restart = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
   EXPECT_EQ(out_restart.mode, control::RlMode::kSoftStart);
+}
+
+TEST(RlChassisController, V4SpringlessPresetHeightScaledFeedforwardAndInference) {
+  auto params = control::PresetRlChassisParams(control::RlModelKind::kFullVehicle);
+  EXPECT_TRUE(params.height_scaled_hip_ff);
+  EXPECT_FLOAT_EQ(params.hip_kp, 80.0f);
+  EXPECT_FLOAT_EQ(params.hip_kd, 2.6f);
+  EXPECT_FLOAT_EQ(params.hip_span, 0.35f);
+  EXPECT_FLOAT_EQ(params.hip_ff[0], 2.4989f);
+  EXPECT_FLOAT_EQ(params.hip_ff[1], -10.2442f);
+
+  params.soft_start_steps = 0;
+  params.torque_scale = 1.0f;
+  control::RlChassisController ctrl(params);
+  auto st = MakeNominalState(params);
+  MockPolicy mock{};
+
+  // dz = +0.06 m -> ff_scale = 1 - 2.4 * 0.06 = 0.856
+  auto out_hi = ctrl.Step(st, {0.0f, 0.0f, 0.06f, true}, &MockPolicy::Infer, &mock);
+  EXPECT_NEAR(out_hi.tau_hip_ff[0], 2.4989f * 0.856f, 1e-4f);
+  EXPECT_NEAR(out_hi.tau_hip_ff[1], -10.2442f * 0.856f, 1e-4f);
+
+  // 直接验证车端 W8A16 full_actor_v4 与 ONNX Runtime 黄金参考向量一致
+  auto make_obs = [](float vx, float wz, float dz, float pitch_s) {
+    std::array<float, 29> f{};
+    f[3] = pitch_s;
+    f[5] = std::sqrt(std::max(0.0f, 1.0f - pitch_s * pitch_s));
+    f[6] = vx;
+    f[7] = wz * 0.5f;
+    f[8] = dz * 10.0f;
+    f[20] = 1.0f;
+    std::array<float, control::kFullActorV4ObsDim> obs{};
+    for (std::size_t k = 0; k < 5; ++k) {
+      for (std::size_t j = 0; j < 29; ++j) {
+        obs[k * 29u + j] = f[j];
+      }
+    }
+    return obs;
+  };
+
+  std::array<float, control::kRlActionDim> act{};
+  const auto obs_stand = make_obs(0.0f, 0.0f, 0.0f, 0.0f);
+  ASSERT_TRUE(control::InferFullActorV4(obs_stand.data(), obs_stand.size(), act));
+  const std::array<float, 6> ort_stand{0.18391f, -0.02094f, 0.17080f, -0.00442f, 0.01101f, 0.01421f};
+  for (std::size_t i = 0; i < 6; ++i) {
+    EXPECT_NEAR(act[i], ort_stand[i], 0.015f);
+  }
+
+  const auto obs_walk = make_obs(0.8f, 0.0f, 0.0f, 0.02f);
+  ASSERT_TRUE(control::InferFullActorV4(obs_walk.data(), obs_walk.size(), act));
+  const std::array<float, 6> ort_walk{0.27803f, 0.48343f, 0.27904f, 0.48436f, -0.26350f, -0.27899f};
+  for (std::size_t i = 0; i < 6; ++i) {
+    EXPECT_NEAR(act[i], ort_walk[i], 0.015f);
+  }
+
+  const auto obs_climb = make_obs(0.55f, 0.15f, 0.03f, 0.12f);
+  ASSERT_TRUE(control::InferFullActorV4(obs_climb.data(), obs_climb.size(), act));
+  const std::array<float, 6> ort_climb{0.12241f, 0.27987f, 0.20129f, 0.32543f, -0.70668f, -0.63651f};
+  for (std::size_t i = 0; i < 6; ++i) {
+    EXPECT_NEAR(act[i], ort_climb[i], 0.015f);
+  }
 }

@@ -20,9 +20,6 @@ add_library(cubeai_models STATIC
     "${CUBEAI_APP_DIR}/chassis_actor.c"
     "${CUBEAI_APP_DIR}/chassis_actor_data.c"
     "${CUBEAI_APP_DIR}/chassis_actor_data_params.c"
-    "${CUBEAI_APP_DIR}/full_actor.c"
-    "${CUBEAI_APP_DIR}/full_actor_data.c"
-    "${CUBEAI_APP_DIR}/full_actor_data_params.c"
 )
 
 target_include_directories(cubeai_models PUBLIC

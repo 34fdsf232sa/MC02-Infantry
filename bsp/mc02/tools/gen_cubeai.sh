@@ -76,7 +76,18 @@ generate_one() {
 }
 
 generate_one "$MODELS_DIR/chassis_actor_best.onnx" "chassis_actor"
-generate_one "$MODELS_DIR/full_vehicle_actor_best.onnx" "full_actor"
+
+# full_actor_v4 使用纯 C++20 W8A16 量化推理（control/src/full_actor_v4_weights.cpp），
+# 在不溢出 1024 KiB Flash 的前提下完整部署 271,432 参数的 v4-6dof 无气弹簧策略。
+REPO_ROOT="$(cd "$BSP_DIR/../.." && pwd)"
+V4_CKPT="${V4_CKPT:-$REPO_ROOT/rl/balance_full_vehicle_description/training_results_full_vehicle/best.pt}"
+if [[ -f "$V4_CKPT" ]]; then
+  echo "=== Exporting W8A16 C++ weight table from $V4_CKPT ==="
+  python3 "$BSP_DIR/tools/export_full_actor_v4.py" \
+    --ckpt "$V4_CKPT" \
+    --onnx "$MODELS_DIR/full_vehicle_actor_best.onnx" \
+    --out  "$REPO_ROOT/control/src/full_actor_v4_weights.cpp"
+fi
 
 # 若本机安装了 X-CUBE-AI Pack，则同步更新工程内的 Runtime 头文件和静态库
 if [[ -d "$DEFAULT_PACK_DIR/Middlewares/ST/AI/Inc" ]]; then

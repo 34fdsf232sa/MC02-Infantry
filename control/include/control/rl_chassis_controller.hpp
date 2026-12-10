@@ -78,9 +78,10 @@ struct RlChassisParams {
   std::uint32_t policy_decimation = 10;
   std::uint32_t soft_start_steps = 250;  // 0.5 s @ 500 Hz（设为 0 则立即切入全量输出）
 
-  // 名义站立髋角 [LF, LR, RF, RR] (rad) 与静态重力/氮气弹簧平衡前馈力矩 (N·m)
+  // 名义站立髋角 [LF, LR, RF, RR] (rad) 与静态重力平衡前馈力矩 (N·m)
   std::array<float, kRlNumHips> nom_hips{0.425f, -0.225f, 0.425f, -0.225f};
   std::array<float, kRlNumHips> hip_ff{5.2003270f, -5.7378668f, 5.1966265f, -5.7237352f};
+  bool height_scaled_hip_ff = false;  // v4-6dof 无气弹簧: ff_scale = clamp(1 - 2.4*dz, 0.70, 1.30)
 
   // 关节空间阻抗与位置映射参数
   float hip_kp = 45.0f;

@@ -154,8 +154,8 @@ class ChassisBalanceApp {
 
   drivers::ImuAxisMap imu_axis_map_{};
   float teleop_max_vx_ = 1.2f;   // DS5 满杆前进速度 (m/s)
-  float teleop_max_wz_ = 2.5f;   // DS5 满杆转向角速度 (rad/s)
-  float teleop_max_dz_ = 0.04f;  // DS5 扳机高度调节量 (m)
+  float teleop_max_wz_ = 2.4f;   // DS5 满杆转向角速度 (rad/s)
+  float teleop_max_dz_ = 0.05f;  // DS5 扳机高度调节量 (m)
 
   // 运行时组件
   RlPolicyRunner policy_runner_{};

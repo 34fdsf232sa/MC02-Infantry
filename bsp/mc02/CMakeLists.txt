@@ -46,11 +46,19 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     ${CMAKE_CURRENT_LIST_DIR}/../../control/src/five_bar_leg.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../control/src/full_actor_v4.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../control/src/full_actor_v4_weights.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../control/src/mahony_ahrs.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../control/src/rl_chassis_controller.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../drivers/src/bmi088_codec.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../drivers/src/dji_motor.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../drivers/src/mit_motor.cpp
+)
+
+# 保证 Debug 构建下 W8A16 SIMD 推理引擎依然维持 -O2 性能（50 Hz 耗时 < 1 ms）
+set_source_files_properties(
+    ${CMAKE_CURRENT_LIST_DIR}/../../control/src/full_actor_v4.cpp
+    PROPERTIES COMPILE_OPTIONS "-O2"
 )
 
 # Add include paths

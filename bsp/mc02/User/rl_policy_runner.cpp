@@ -6,17 +6,14 @@
 #include "chassis_actor.h"
 #include "chassis_actor_data.h"
 #include "chassis_actor_data_params.h"
-#include "full_actor.h"
-#include "full_actor_data.h"
-#include "full_actor_data_params.h"
+#include "control/full_actor_v4.hpp"
 #include "main.h"
 
 namespace mc02_rl {
 namespace {
 
-// 激活缓冲区驻留在零等待 DTCMRAM（32 字节对齐，总计 2 x 1.5 KiB = 3 KiB）
+// chassis_actor 激活缓冲区驻留在零等待 DTCMRAM（32 字节对齐）
 alignas(32) ai_u8 g_chassis_activations[AI_CHASSIS_ACTOR_DATA_ACTIVATIONS_SIZE];
-alignas(32) ai_u8 g_full_activations[AI_FULL_ACTOR_DATA_ACTIVATIONS_SIZE];
 
 std::uint32_t CyclesToUs(std::uint32_t cycles) {
   const std::uint32_t mhz = SystemCoreClock / 1000000UL;
@@ -66,32 +63,10 @@ bool RlPolicyRunner::InitChassis() {
 }
 
 bool RlPolicyRunner::InitFull() {
-  if (full_handle_ != nullptr) {
-    ai_full_actor_destroy(static_cast<ai_handle>(full_handle_));
-    full_handle_ = nullptr;
-  }
+  full_handle_ = nullptr;
+  full_in_ = nullptr;
+  full_out_ = nullptr;
   full_stats_ = PolicyStats{};
-
-  ai_handle net = AI_HANDLE_NULL;
-  const ai_handle act_addrs[] = {AI_HANDLE_PTR(g_full_activations)};
-  const ai_error err = ai_full_actor_create_and_init(&net, act_addrs, nullptr);
-  if (err.type != AI_ERROR_NONE || net == AI_HANDLE_NULL) {
-    full_stats_.last_err_type = static_cast<std::int32_t>(err.type);
-    full_stats_.last_err_code = static_cast<std::int32_t>(err.code);
-    return false;
-  }
-
-  ai_buffer* in_buf = ai_full_actor_inputs_get(net, nullptr);
-  ai_buffer* out_buf = ai_full_actor_outputs_get(net, nullptr);
-  if (in_buf == nullptr || out_buf == nullptr || in_buf[0].data == nullptr ||
-      out_buf[0].data == nullptr) {
-    ai_full_actor_destroy(net);
-    return false;
-  }
-
-  full_handle_ = static_cast<void*>(net);
-  full_in_ = static_cast<void*>(in_buf);
-  full_out_ = static_cast<void*>(out_buf);
   full_stats_.initialized = true;
   return true;
 }
@@ -123,29 +98,19 @@ bool RlPolicyRunner::Infer(control::RlModelKind kind, const float* obs, std::siz
   }
 
   if (kind == control::RlModelKind::kFullVehicle) {
-    if (!full_stats_.initialized || obs_dim != AI_FULL_ACTOR_IN_1_SIZE) {
+    if (!full_stats_.initialized || obs_dim != control::kFullActorV4ObsDim) {
       ++full_stats_.fail_count;
       return false;
     }
-    auto* in_buf = static_cast<ai_buffer*>(full_in_);
-    auto* out_buf = static_cast<ai_buffer*>(full_out_);
-    // ST Edge AI allocate-inputs 模式：直接拷贝到激活区内的输入张量地址，不可篡改 data 指针
-    std::memcpy(in_buf[0].data, obs, AI_FULL_ACTOR_IN_1_SIZE_BYTES);
-
     const std::uint32_t c0 = DWT->CYCCNT;
-    const ai_i32 batch =
-        ai_full_actor_run(static_cast<ai_handle>(full_handle_), in_buf, out_buf);
+    const bool ok = control::InferFullActorV4(obs, obs_dim, action_out);
     const std::uint32_t dt_us = CyclesToUs(DWT->CYCCNT - c0);
-
-    if (batch != 1) {
-      const ai_error err = ai_full_actor_get_error(static_cast<ai_handle>(full_handle_));
-      full_stats_.last_err_type = static_cast<std::int32_t>(err.type);
-      full_stats_.last_err_code = static_cast<std::int32_t>(err.code);
+    if (!ok) {
+      full_stats_.last_err_type = -1;
+      full_stats_.last_err_code = -1;
       ++full_stats_.fail_count;
       return false;
     }
-
-    std::memcpy(action_out.data(), out_buf[0].data, AI_FULL_ACTOR_OUT_1_SIZE_BYTES);
     ++full_stats_.run_count;
     full_stats_.last_us = dt_us;
     if (dt_us > full_stats_.max_us) {
