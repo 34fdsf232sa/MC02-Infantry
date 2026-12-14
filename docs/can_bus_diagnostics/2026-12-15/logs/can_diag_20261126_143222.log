@@ -1,0 +1,61 @@
+# 2026-11-26 14:32:23  FDCAN1 TX/RX Diagnostic
+
+=== can passive (after 1.5s) ===
+can
+FDCAN1: 共 44173 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5    0x202  n=22008   ~1011Hz  距今1ms  0D D4 00 00 FF C1 13 00
+        -> 电调ID 2: 角度 3540/8191 (155.5°)  转速 0 rpm  转矩电流 -63  温度 19°C
+    0x006  n=128     ~   6Hz  距今562ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== send0 1 ===
+send0 1
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN1
+XRobot:/$
+
+=== can after send0 1 ===
+can
+FDCAN1: 共 46002 帧, 3 个 ID, 溢出 0 | TEC=8 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5    0x204  n=22949   ~1012Hz  距今0ms  0C B0 00 00 00 17 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 23  温度 20°C
+    0x202  n=22919   ~1011Hz  距今0ms  0D D4 00 00 00 53 13 00
+        -> 电调ID 2: 角度 3540/8191 (155.5°)  转速 0 rpm  转矩电流 83  温度 19°C
+    0x006  n=136     ~   6Hz  距今129ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== m3508 800 400 2 ===
+m3508 800 400 2
+完成: 电调ID 2 电流 800 持续 400 ms, 最大|转速| 0 rpm, 末次 0 rpm, 回报转矩 [-109..37], tx失败 0, 已回零XRobot:/$
+
+=== can after m3508 ===
+can
+FDCAN1: 共 48593 帧, 3 个 ID, 溢出 0 | TEC=8 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 -34  温度 20°C
+    0x202  n=24212   ~1010Hz  距今1ms  0D D4 00 00 00 0A 13 00
+        -> 电调ID 2: 角度 3540/8191 (155.5°)  转速 0 rpm  转矩电流 10  温度 19°C
+    0x006  n=143     ~   6Hz  距今95ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== mi 3 ping ===
+mi 3 ping
+电机3 原始 03 FE 01 00 4C 59 4A EF
+  状态 0x0 位置原始 65025  按±12.5: 12305 mrad  按±95.5: 94013 mrad
+  速度 -44912 mrad/s  力矩 9789 mNm  温度字节 74 / -17
+XRobot:/$
+
+=== can after mi 3 ping ===
+can
+FDCAN1: 共 915 帧, 3 个 ID, 溢出 0 | TEC=8 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5        -> 电调ID 2: 角度 3540/8191 (155.5°)  转速 0 rpm  转矩电流 -89  温度 19°C
+    0x204  n=456     ~1011Hz  距今0ms  0C B0 00 00 FF EA 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 -22  温度 20°C
+    0x006  n=4       ~1000Hz  距今339ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$

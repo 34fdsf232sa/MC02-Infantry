@@ -1,0 +1,74 @@
+# 2026-11-27 09:44:47  MC02 Chassis CAN & Motor Test Log
+
+=== Wireless Power Meter (before) ===
+{"voltage_v":20.982,"current_a":-0.269,"power_w":5.651,"board_temp_c":17.74,"chip_temp_c":27.30,"energy_mwh":-405.571,"charge_mah":-19.254,"meter_time_ms":258725,"output_on":true,"protect_bypassed":false,"uptime_ms":258725,"protect":{"otp":0,"ovp":0,"uvp":0,"ocp":0},"wifi":{"mode":"ap_provision","state":0,"ip":"192.168.4.1","ap_ssid":"<REDACTED>","boot_enabled":true,"last_error":"none"}}
+
+=== 1. Passive CAN Monitor (1.5s after clear) ===
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=48 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN2: 共 3657 帧, 3 个 ID, 溢出 0 | TEC=152 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 39  温度 19°C
+    0x202  n=1821    ~1011Hz  距今0ms  0D D5 00 00 00 07 13 00
+        -> 电调ID 2: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 7  温度 19°C
+    0x006  n=12      ~   8Hz  距今205ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== 2. FDCAN2 Zero-Current TX Test (5x send0 2) ===
+send0 2
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN2
+XRobot:/$
+send0 2
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN2
+XRobot:/$
+send0 2
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN2
+XRobot:/$
+send0 2
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN2
+XRobot:/$
+send0 2
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN2
+XRobot:/$
+
+=== 3. CAN Status After 5x send0 2 ===
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=48 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN2: 共 6419 帧, 3 个 ID, 溢出 0 | TEC=152 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5    0x204  n=3202    ~1013Hz  距今1ms  0C B0 00 00 FF E2 13 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 -30  温度 19°C
+    0x202  n=3197    ~1011Hz  距今0ms  0D D5 00 00 00 07 13 00
+        -> 电调ID 2: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 7  温度 19°C
+    0x006  n=20      ~   7Hz  距今231ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== 4. FDCAN1 Zero-Current TX Test (1x send0 1) ===
+send0 1
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN1
+XRobot:/$
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=56 REC=0 LEC=3 BO=0 EP=0 EW=0 TxFree=32
+FDCAN2: 共 7941 帧, 3 个 ID, 溢出 0 | TEC=152 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 -18  温度 19°C
+    0x202  n=3956    ~1011Hz  距今0ms  0D D5 00 00 00 07 13 00
+        -> 电调ID 2: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 7  温度 19°C
+    0x006  n=24      ~   6Hz  距今315ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== Wireless Power Meter (after) ===
+{"voltage_v":20.981,"current_a":-0.269,"power_w":5.651,"board_temp_c":17.73,"chip_temp_c":26.30,"energy_mwh":-412.722,"charge_mah":-19.595,"meter_time_ms":263280,"output_on":true,"protect_bypassed":false,"uptime_ms":263280,"protect":{"otp":0,"ovp":0,"uvp":0,"ocp":0},"wifi":{"mode":"ap_provision","state":0,"ip":"192.168.4.1","ap_ssid":"<REDACTED>","boot_enabled":true,"last_error":"none"}}
+
+=== 5. EmberProbe Live Register Snapshot (STM32H723 SWD Non-Intrusive) ===
+GPIOC.ODR        = 0x0000E029  (PC13=1, PC14=1, PC15=1 -> 5V & 24V power switches ON)
+adc1_buf[0]      = 37759       (~21.0 V input, matching WPM 20.98 V)
+FDCAN1.FDCAN_ECR = 0x00000038  (TEC=56, REC=0, CEL=0; after 1x send0 1 unplugged: TEC 48->56, PSR.LEC=3 AckError)
+FDCAN2.FDCAN_CCCR= 0x00001040  (INIT=0, DAR=1 single-shot, FDOE=0 Classic CAN)
+FDCAN2.FDCAN_NBTP= 0x00170101  (NBRP=23->24, NTSEG1=1->2, TSEG2=1->2, NSJW=0->1 -> 1.000 Mbps, 60% sample point)
+FDCAN2.FDCAN_ECR (before 3x send0 2) = 0x00000098 (TEC=152, REC=0, CEL=0)
+FDCAN2.FDCAN_ECR (after  3x send0 2) = 0x000100A0 (TEC=160, REC=0, CEL=1)
+FDCAN2.FDCAN_PSR = 0x00000770  (EP=1, EW=1, BO=0, LEC=0 cleared by 2kHz RX)
+FDCAN2.FDCAN_TXBTO = 0x00000000 (0 frames transmitted with ACK across all buffers)
+FDCAN2.FDCAN_TXBCF = 0xFFFFFFFF (all TX buffers cancelled)
+FDCAN2.FDCAN_IR  = 0x08000000  (PEA=1 Protocol Error in Arbitration/Nominal phase, PED=0)

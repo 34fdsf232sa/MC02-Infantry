@@ -1,0 +1,96 @@
+# 2026-11-27 09:56:13  MC02 FDCAN2 (80% Sample Point + AutoRetransmit) Test Log
+
+=== Wireless Power Meter (before) ===
+{"voltage_v":20.732,"current_a":-0.272,"power_w":5.640,"board_temp_c":22.17,"chip_temp_c":32.30,"energy_mwh":-1481.878,"charge_mah":-70.858,"meter_time_ms":944487,"output_on":true,"protect_bypassed":false,"uptime_ms":944487,"protect":{"otp":0,"ovp":0,"uvp":0,"ocp":0},"wifi":{"mode":"ap_provision","state":0,"ip":"192.168.4.1","ap_ssid":"<REDACTED>","boot_enabled":true,"last_error":"none"}}
+
+=== 1. Passive CAN Monitor (1.5s after clear) ===
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN2: 共 3654 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x38 (IDs: 3 4 5)
+    0x204  n=1830    ~1012Hz  距今4294967290ms  0C B0 00 00 00 27 13 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 39  温度 19°C
+    0x202  n=1830    ~1011Hz  距今4294967287ms  0D D5 00 00 FF BE 13 00
+        -> 电调ID 2: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 -66  温度 19°C
+    0x006  n=9       ~   5Hz  距今4294967288ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== 2. Single Zero-Current TX (send0 2) + CAN Status ===
+send0 2
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN2
+XRobot:/$
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN2: 共 4868 帧, 3 个 ID, 溢出 0 | TEC=136 REC=127 LEC=4 BO=0 EP=1 EW=1 TxFree=31
+  0x006 已见电机ID掩码=0x38 (IDs: 3 4 5)
+    0x204  n=2431    ~1012Hz  距今301ms  0C B0 00 00 00 27 13 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 39  温度 19°C
+    0x202  n=2428    ~1011Hz  距今300ms  0D D5 00 00 00 20 13 00
+        -> 电调ID 2: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 32  温度 19°C
+    0x006  n=9       ~   5Hz  距今892ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== 3. Wheel M3508 ID 2 (+800, 500ms) ===
+m3508 800 500 2
+完成(FDCAN2): 电调ID 2 电流 800 持续 500 ms, 最大|转速| 0 rpm, 末次 0 rpm, 回报转矩 [32..32], tx失败 464, �XRobot:/$
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN2: 共 4869 帧, 3 个 ID, 溢出 0 | TEC=136 REC=127 LEC=4 BO=0 EP=1 EW=1 TxFree=7
+  0x006 已见电机ID掩码=0x38 (IDs: 3 4 5)
+    0x204  n=2431    ~1012Hz  距今2101ms  0C B0 00 00 00 27 13 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 39  温度 19°C
+    0x202  n=2429    ~ 639Hz  距今700ms  0D D5 00 00 00 07 13 00
+        -> 电调ID 2: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 7  温度 19°C
+    0x006  n=9       ~   5Hz  距今2692ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== 4. Wheel M3508 ID 4 (+800, 500ms) ===
+m3508 800 500 4
+完成(FDCAN2): 电调ID 4 电流 800 持续 500 ms, 最大|转速| 0 rpm, 末次 0 rpm, 回报转矩 [39..39], tx失败 488, �XRobot:/$
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN2: 共 4869 帧, 3 个 ID, 溢出 0 | TEC=136 REC=127 LEC=4 BO=0 EP=1 EW=1 TxFree=7
+  0x006 已见电机ID掩码=0x38 (IDs: 3 4 5)
+    0x204  n=2431    ~1012Hz  距今3901ms  0C B0 00 00 00 27 13 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 39  温度 19°C
+    0x202  n=2429    ~ 639Hz  距今2500ms  0D D5 00 00 00 07 13 00
+        -> 电调ID 2: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 7  温度 19°C
+    0x006  n=9       ~   5Hz  距今4492ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== 5. Joint Motors mi 2..5 ping ===
+mi 2 ping
+电机2 200ms 内无反馈
+XRobot:/$
+mi 3 ping
+电机3 200ms 内无反馈
+XRobot:/$
+mi 4 ping
+电机4 200ms 内无反馈
+XRobot:/$
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=3 BO=0 EP=1 EW=1 TxFree=29
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=136 REC=127 LEC=4 BO=0 EP=1 EW=1 TxFree=6
+  0x006 已见电机ID掩码=0x38 (IDs: 3 4 5)
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+=== Wireless Power Meter (after) ===
+{"voltage_v":20.693,"current_a":-0.292,"power_w":6.038,"board_temp_c":22.11,"chip_temp_c":29.30,"energy_mwh":-1497.248,"charge_mah":-71.600,"meter_time_ms":953870,"output_on":true,"protect_bypassed":false,"uptime_ms":953870,"protect":{"otp":0,"ovp":0,"uvp":0,"ocp":0},"wifi":{"mode":"ap_provision","state":0,"ip":"192.168.4.1","ap_ssid":"<REDACTED>","boot_enabled":true,"last_error":"none"}}
+
+=== 6. Abort Pending Retransmit (can clear) & Verify RX Recovery ===
+can clear -> wait 1.0s -> can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=3 BO=0 EP=1 EW=1 TxFree=32
+FDCAN2: 共 2641 帧, 3 个 ID, 溢出 0 | TEC=136 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x8 (IDs: 3)
+    0x204  n=1323    ~1013Hz  0C B0 00 00 FF E2 13 00 -> 电调ID 4: 转速 0 rpm 转矩电流 -30 温度 19°C
+    0x202  n=1325    ~1011Hz  0D D5 00 00 FF A4 13 00 -> 电调ID 2: 转速 0 rpm 转矩电流 -92 温度 19°C
+    0x006  n=5       ~   3Hz  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32

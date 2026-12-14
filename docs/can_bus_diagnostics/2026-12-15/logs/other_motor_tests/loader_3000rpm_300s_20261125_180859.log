@@ -1,0 +1,56 @@
+# 2026-11-25 18:08:59  loader 3 3000 300
+loader 3 3000 300
+  t=     0ms tgt     0 rpm     0 cmd   0.00A fb   0.00A unjam 0
+  t=  2000ms tgt  3000 rpm  3079 cmd   0.11A fb   0.06A unjam 0
+  t=  4000ms tgt  3000 rpm  3039 cmd   0.22A fb   0.35A unjam 0
+  t=  6000ms tgt  3000 rpm  2900 cmd   0.65A fb   0.31A unjam 0
+  t=  8000ms tgt  3000 rpm  3010 cmd   0.32A fb   0.06A unjam 0
+  t= 10000ms tgt  3000 rpm  3105 cmd   0.03A fb   0.05A unjam 0
+  t= 12000ms tgt  3000 rpm  2889 cmd   0.67A fb   0.05A unjam 0
+  t= 14000ms tgt  3000 rpm  3032 cmd   1.10A fb   1.20A unjam 0
+  t= 16000ms tgt  3000 rpm  2885 cmd   1.55A fb   0.67A unjam 0
+  t= 18000ms tgt  3000 rpm  3028 cmd   1.14A fb   1.21A unjam 0
+  t= 20000ms tgt  3000 rpm  3175 cmd  -0.12A fb   0.03A unjam 0
+  t= 22000ms tgt  3000 rpm  2834 cmd   0.83A fb  -0.02A unjam 0
+  t= 24000ms tgt  3000 rpm  3101 cmd   0.07A fb   0.38A unjam 0
+  t= 26000ms tgt  3000 rpm  3134 cmd  -0.05A fb   0.29A unjam 0
+  t= 28000ms tgt  3000 rpm  2867 cmd   0.75A fb   0.14A unjam 0
+  t= 30000ms tgt  3000 rpm  3028 cmd   0.27A fb   0.26A unjam 0
+  t= 32000ms tgt  3000 rpm  3035 cmd   0.27A fb   0.13A unjam 0
+  t= 34000ms tgt  3000 rpm  3032 cmd   0.26A fb   0.11A unjam 0
+  t= 36000ms tgt  3000 rpm  3204 cmd  -0.27A fb   0.10A unjam 0
+  t= 38000ms tgt  3000 rpm  3017 cmd   0.35A fb   0.29A unjam 0
+  t= 40000ms tgt  3000 rpm  3061 cmd   0.98A fb   1.35A unjam 0
+  t= 42000ms tgt  3000 rpm  2882 cmd   1.59A fb   1.38A unjam 0
+  t= 44000ms tgt  3000 rpm  3076 cmd   0.12A fb   0.04A unjam 0
+  t= 46000ms tgt  3000 rpm  2790 cmd   0.97A fb   0.05A unjam 0
+  t= 48000ms tgt  3000 rpm  3039 cmd   0.23A fb   0.06A unjam 0
+  t= 50000ms tgt  3000 rpm  2889 cmd   0.66A fb  -0.02A unjam 0
+  t= 52000ms tgt  3000 rpm  3050 cmd   0.22A fb   0.37A unjam 0
+  t= 54000ms tgt  3000 rpm  3288 cmd  -0.14A fb  -0.12A unjam 0
+  t= 56000ms tgt  3000 rpm  3021 cmd   0.29A fb   0.23A unjam 0
+  t= 58000ms tgt  3000 rpm  3013 cmd   0.35A fb   0.17A unjam 0
+  t= 60000ms tgt  3000 rpm  2933 cmd   0.55A fb  -0.02A unjam 0
+  t= 62000ms tgt  3000 rpm  3186 cmd  -0.02A fb   0.06A unjam 0
+  t= 64000ms tgt  3000 rpm  2885 cmd   1.57A fb   0.83A unjam 0
+  t= 66000ms tgt  3000 rpm  2944 cmd   0.94A fb   0.85A unjam 0
+  t= 68000ms tgt  3000 rpm  2958 cmd   0.49A fb   0.08A unjam 0
+  t= 70000ms tgt  3000 rpm  3087 cmd   1.01A fb   1.15A unjam 0
+  t= 72000ms tgt  3000 rpm  3050 cmd   0.22A fb   0.53A unjam 0
+  t= 74000ms tgt  3000 rpm  3142 cmd  -0.04A fb   0.14A unjam 0
+  t= 76000ms tgt  3000 rpm  2830 cmd   0.88A fb   0.37A unjam 0
+  t= 78000ms tgt  3000 rpm  3123 cmd   0.00A fb   0.12A unjam 0
+  t= 80000ms tgt  3000 rpm  3006 cmd   1.22A fb   1.11A unjam 0
+  t= 82000ms tgt  3000 rpm  3131 cmd   0.83A fb   1.16A unjam 0
+  t= 84000ms tgt  3000 rpm  3266 cmd  -0.01A fb   0.09A unjam 0
+  t= 86000ms tgt  3000 rpm  2812 cmd   1.44A fb   1.20A unjam 0
+  t= 88000ms tgt  3000 rpm  2922 cmd   1.48A fb   0.66A unjam 0
+  t= 90000ms tgt  3000 rpm  2801 cmd   1.04A fb   0.72A unjam 0
+  t= 92000ms tgt  3000 rpm  3035 cmd   1.08A fb   0.97A unjam 0
+  t= 94000ms tgt  3000 rpm  2958 cmd   0.48A fb   0.01A unjam 0
+  t= 96000ms tgt  3000 rpm  2882 cmd   0.71A fb   0.11A unjam 0
+  t= 98000ms tgt  3000 rpm  2933 cmd   0.59A fb   0.12A unjam 0
+  t=100000ms tgt  3000 rpm  2918 cmd   0.64A fb   0.07A unjam 0
+  t=102000ms tgt  3000 rpm  3142 cmd  -0.08A fb   0.05A unjam 0
+结束: 反馈丢失, 期间最大|转速| 3702 rpm, 退弹 0 次, 已回零
+XRobot:/$

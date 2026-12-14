@@ -1,0 +1,79 @@
+2026-12-14 20:22:17.762 REC 开始
+2026-12-14 20:22:18.053 TLM 216 uptime=14793ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:18.614 PICO uptime=15332ms flags=60 RX=1419 TX=1120
+2026-12-14 20:22:19.058 TLM 10 uptime=15793ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:19.873 PICO uptime=16597ms flags=60 RX=1546 TX=1220
+2026-12-14 20:22:20.066 TLM 61 uptime=16813ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:21.071 TLM 111 uptime=17813ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:21.134 PICO uptime=17856ms flags=60 RX=1671 TX=1320
+2026-12-14 20:22:22.080 TLM 161 uptime=18813ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:22.393 PICO uptime=19114ms flags=60 RX=1797 TX=1420
+2026-12-14 20:22:23.094 TLM 212 uptime=19833ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:23.683 PICO uptime=20383ms flags=60 RX=1924 TX=1520
+2026-12-14 20:22:24.107 TLM 5 uptime=20813ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:24.969 PICO uptime=21642ms flags=60 RX=2050 TX=1620
+2026-12-14 20:22:25.107 TLM 57 uptime=21853ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:26.110 TLM 107 uptime=22853ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:26.185 PICO uptime=22900ms flags=60 RX=2176 TX=1720
+2026-12-14 20:22:27.120 TLM 156 uptime=23833ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:27.445 PICO uptime=24165ms flags=60 RX=2302 TX=1820
+2026-12-14 20:22:28.138 TLM 208 uptime=24873ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:28.322 请求 BLE_GATT seq=1 cmd=2
+2026-12-14 20:22:28.360 APP ACK 往返 37ms 20:22:28 seq=1 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:28.374 TLM 220 uptime=25115ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:28.496 TLM 226 uptime=25235ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:28.712 PICO uptime=25432ms flags=60 RX=2430 TX=1921
+2026-12-14 20:22:29.037 请求 BLE_GATT seq=2 cmd=2
+2026-12-14 20:22:29.066 APP ACK 往返 29ms 20:22:29 seq=2 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:29.069 TLM 255 uptime=25815ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:29.202 TLM 5 uptime=25935ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:29.277 请求 BLE_GATT seq=3 cmd=2
+2026-12-14 20:22:29.304 APP ACK 往返 26ms 20:22:29 seq=3 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:29.337 TLM 11 uptime=26055ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:29.457 TLM 17 uptime=26175ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:29.493 请求 BLE_GATT seq=4 cmd=2
+2026-12-14 20:22:29.531 APP ACK 往返 38ms 20:22:29 seq=4 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:29.546 TLM 22 uptime=26277ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:29.670 请求 BLE_GATT seq=5 cmd=2
+2026-12-14 20:22:29.681 TLM 28 uptime=26397ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:29.693 APP ACK 往返 22ms 20:22:29 seq=5 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:29.715 TLM 31 uptime=26457ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:29.829 TLM 37 uptime=26577ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:29.863 请求 BLE_GATT seq=6 cmd=2
+2026-12-14 20:22:29.889 APP ACK 往返 25ms 20:22:29 seq=6 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:29.892 TLM 40 uptime=26637ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:29.973 PICO uptime=26693ms flags=60 RX=2561 TX=2026
+2026-12-14 20:22:30.010 TLM 46 uptime=26757ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:30.051 请求 BLE_GATT seq=7 cmd=2
+2026-12-14 20:22:30.088 APP ACK 往返 37ms 20:22:30 seq=7 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:30.101 TLM 50 uptime=26837ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:30.218 TLM 56 uptime=26957ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:30.260 请求 BLE_GATT seq=8 cmd=2
+2026-12-14 20:22:30.313 APP ACK 往返 53ms 20:22:30 seq=8 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:30.317 TLM 61 uptime=27057ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:30.431 TLM 67 uptime=27177ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:30.444 请求 BLE_GATT seq=9 cmd=2
+2026-12-14 20:22:30.490 APP ACK 往返 45ms 20:22:30 seq=9 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:30.493 TLM 70 uptime=27237ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:30.604 请求 BLE_GATT seq=10 cmd=2
+2026-12-14 20:22:30.612 TLM 76 uptime=27357ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:30.639 APP ACK 往返 34ms 20:22:30 seq=10 cmd=2 总线零增益体检 status=0 执行成功 result=168, -1987, -168, 1987 detail=0x0
+2026-12-14 20:22:30.671 TLM 78 uptime=27397ms mask=0x5 flags=132 fault=0
+2026-12-14 20:22:30.775 TLM 84 uptime=27517ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:31.244 PICO uptime=27955ms flags=60 RX=2691 TX=2130
+2026-12-14 20:22:31.780 TLM 134 uptime=28517ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:32.502 PICO uptime=29222ms flags=60 RX=2818 TX=2230
+2026-12-14 20:22:32.800 TLM 185 uptime=29537ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:33.759 PICO uptime=30480ms flags=60 RX=2943 TX=2330
+2026-12-14 20:22:33.821 TLM 236 uptime=30557ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:34.824 TLM 31 uptime=31577ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:35.038 PICO uptime=31750ms flags=60 RX=3070 TX=2430
+2026-12-14 20:22:35.829 TLM 81 uptime=32577ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:36.296 PICO uptime=33017ms flags=60 RX=3197 TX=2530
+2026-12-14 20:22:36.834 TLM 131 uptime=33577ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:37.559 PICO uptime=34277ms flags=60 RX=3323 TX=2630
+2026-12-14 20:22:37.856 TLM 182 uptime=34597ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:38.817 PICO uptime=35535ms flags=60 RX=3449 TX=2730
+2026-12-14 20:22:38.874 TLM 233 uptime=35617ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:39.882 TLM 27 uptime=36617ms mask=0x0 flags=132 fault=0
+2026-12-14 20:22:39.973 REC 停止

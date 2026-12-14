@@ -1,0 +1,1292 @@
+# MC02 CAN/总线原始记录汇总（会话记录原样提取）
+# 提取时间范围: 2026-11-03 至 2026-12-14
+# 提取范围说明: 本文件仅收录串口 CLI（can/mi/ht/dmscan/rl/selftest）、无线功率计（WPM）、
+#              Wi-Fi UDP 遥测抓包统计、EmberProbe probe_scan_targets 返回以及测试者对硬件接线的客观操作陈述；
+#              已剔除代码读盘输出、Wi-Fi 扫描结果、主机本地路径、网卡名称及无关网络/凭据字段，
+#              其余总线/设备输出均保留原始文本，不包含任何模型推论。
+
+========================================================================
+[2026-11-03] [2026-11-03T10:27:38.910Z] [record_line=2840] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+can clear
+CAN 统计已清零
+XRobot:/$ 
+can
+FDCAN1: 共 12 帧, 1 个 ID, 溢出 0
+    0x006  n=12      ~   3Hz  距今484ms  02 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0
+XRobot:/$
+
+========================================================================
+[2026-11-03] [2026-11-03T10:28:15.516Z] [record_line=2846] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+('', '006', '02 FE 01 00 4C 59 4A EF') 36
+can
+FDCAN1: 共 124 帧, 1 个 ID, 溢出 0
+    0x006  n=124     ~   3Hz  距今151ms  02 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0
+XRobot:/$
+
+========================================================================
+[2026-11-03] [2026-11-03T10:30:42.716Z] [record_line=2856] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+('1', '', '006', '02 FE 01 00 4C 59 4A EF') 24
+('1', '', '006', '04 FE 01 00 4C 59 4A EF') 1
+can
+FDCAN1: 共 60 帧, 1 个 ID, 溢出 0
+    0x006  n=60      ~   3Hz  距今285ms  02 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0
+XRobot:/$
+
+========================================================================
+[2026-11-03] [2026-11-03T10:37:09.662Z] [record_line=2883] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+烧录完成并已复位。USB CDC 终端：lsusb | grep 0483:5740
+mi 2 ping
+电机2 原始 02 80 1D 80 67 FF FE EF
+  状态 0x0 位置原始 32797  按±12.5: 11 mrad  按±95.5: 85 mrad
+  速度 142 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$ 
+mi 4 ping
+电机4 原始 04 77 38 7F 87 FF FE EF
+  状态 0x0 位置原始 30520  按±12.5: -857 mrad  按±95.5: -6550 mrad
+  速度 -164 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$ 
+mi 2 ping
+电机2 原始 02 80 1E 80 C7 FF FE EF
+  状态 0x0 位置原始 32798  按±12.5: 11 mrad  按±95.5: 88 mrad
+  速度 274 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$ 
+mi 4 ping
+电机4 原始 04 77 38 7F 27 FF FE EF
+  状态 0x0 位置原始 30520  按±12.5: -857 mrad  按±95.5: -6550 mrad
+  速度 -296 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+
+========================================================================
+[2026-11-04] [2026-11-04T05:34:09.558Z] [record_line=3144] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+1 mi 1 ping
+电机1 200ms 内无反馈
+XRobot:/$
+---
+2 mi 2 ping
+电机2 200ms 内无反馈
+XRobot:/$
+---
+3 mi 3 ping
+电机3 200ms 内无反馈
+XRobot:/$
+---
+4 mi 4 ping
+电机4 200ms 内无反馈
+XRobot:/$
+---
+5 mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+---
+6 mi 6 ping
+电机6 200ms 内无反馈
+XRobot:/$
+---
+
+========================================================================
+[2026-11-04] [2026-11-04T05:35:25.429Z] [record_line=3169] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+{"voltage_v": 24.589, "current_a": -0.179, "power_w": 4.402, "board_temp_c": 23.79, "chip_temp_c": 31.3, "energy_mwh": -69.332, "charge_mah": -2.818, "meter_time_ms": 141402, "output_on": true, "protect_bypassed": false, "uptime_ms": 141402, "protect": {"otp": 0, "ovp": 0, "uvp": 0, "ocp": 0}, "wifi": {"mode": "ap_provision", "state": 0, "ip": "192.168.4.1", "ap_ssid": "<SCRUBBED>", "boot_enabled": true, "last_error": "none"}}
+
+2 mi 2 ping
+电机2 原始 02 8F 3B 80 67 FF FE EF
+  状态 0x0 位置原始 36667  按±12.5: 1487 mrad  按±95.5: 11364 mrad
+  速度 142 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+3 mi 3 ping
+电机3 原始 03 6F C5 7F 87 FF FE EF
+  状态 0x0 位置原始 28613  按±12.5: -1584 mrad  按±95.5: -12108 mrad
+  速度 -164 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+4 mi 4 ping
+电机4 原始 04 83 F7 82 17 FF FE EF
+  状态 0x0 位置原始 33783  按±12.5: 387 mrad  按±95.5: 2959 mrad
+  速度 736 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+5 mi 5 ping
+电机5 原始 05 6B 28 80 67 FF FE EF
+  状态 0x0 位置原始 27432  按±12.5: -2035 mrad  按±95.5: -15550 mrad
+  速度 142 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+
+========================================================================
+[2026-11-26] [2026-11-26T09:11:15.459Z] [record_line=4805] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+--- 1) 扫描 0x7FF 读参数 (rid=7 MST_ID) ID 1..16 ---
+SID 1: tx_fail (0x02)
+SID 2: cmd=0x11 id=0x0 data=01 00 33 07 00 00 00 00
+SID 2: cmd=0x12 id=0x7FF data=02 00 33 07 00 00 00 00
+SID 3: cmd=0x12 id=0x7FF data=03 00 33 07 00 00 00 00
+SID 4: cmd=0x12 id=0x7FF data=04 00 33 07 00 00 00 00
+SID 5: cmd=0x12 id=0x7FF data=05 00 33 07 00 00 00 00
+SID 6: cmd=0x12 id=0x7FF data=06 00 33 07 00 00 00 00
+SID 7: cmd=0x12 id=0x7FF data=07 00 33 07 00 00 00 00
+SID 8: cmd=0x12 id=0x7FF data=08 00 33 07 00 00 00 00
+SID 9: cmd=0x12 id=0x7FF data=09 00 33 07 00 00 00 00
+SID 10: cmd=0x12 id=0x7FF data=0a 00 33 07 00 00 00 00
+SID 11: cmd=0x12 id=0x7FF data=0b 00 33 07 00 00 00 00
+SID 12: cmd=0x12 id=0x7FF data=0c 00 33 07 00 00 00 00
+SID 13: cmd=0x12 id=0x7FF data=0d 00 33 07 00 00 00 00
+SID 14: cmd=0x12 id=0x7FF data=0e 00 33 07 00 00 00 00
+SID 15: cmd=0x12 id=0x7FF data=0f 00 33 07 00 00 00 00
+SID 16: cmd=0x12 id=0x7FF data=10 00 33 07 00 00 00 00
+--- 2) 扫描失能帧 (FF..FD) ID 1..16 ---
+Disable SID 1: cmd=0x12 id=0x1 data=ff ff ff ff ff ff ff fd
+Disable SID 1: cmd=0x11 id=0x0 data=01 d8 a7 7f e7 fd 19 17
+Disable SID 2: cmd=0x12 id=0x2 data=ff ff ff ff ff ff ff fd
+Disable SID 3: cmd=0x12 id=0x3 data=ff ff ff ff ff ff ff fd
+Disable SID 4: cmd=0x12 id=0x4 data=ff ff ff ff ff ff ff fd
+Disable SID 5: cmd=0x12 id=0x5 data=ff ff ff ff ff ff ff fd
+Disable SID 6: cmd=0x12 id=0x6 data=ff ff ff ff ff ff ff fd
+Disable SID 7: cmd=0x12 id=0x7 data=ff ff ff ff ff ff ff fd
+Disable SID 8: cmd=0x12 id=0x8 data=ff ff ff ff ff ff ff fd
+Disable SID 9: cmd=0x12 id=0x9 data=ff ff ff ff ff ff ff fd
+Disable SID 10: cmd=0x12 id=0xA data=ff ff ff ff ff ff ff fd
+Disable SID 11: cmd=0x12 id=0xB data=ff ff ff ff ff ff ff fd
+Disable SID 12: cmd=0x12 id=0xC data=ff ff ff ff ff ff ff fd
+Disable SID 13: cmd=0x12 id=0xD data=ff ff ff ff ff ff ff fd
+Disable SID 14: cmd=0x12 id=0xE data=ff ff ff ff ff ff ff fd
+Disable SID 15: cmd=0x12 id=0xF data=ff ff ff ff ff ff ff fd
+Disable SID 16: cmd=0x12 id=0x10 data=ff ff ff ff ff ff ff fd
+Found IDs: [2, 1]
+
+--- 读取电机 2 参数 ---
+
+--- 读取电机 1 参数 ---
+  MST_ID(rid=7): 0 (raw=00 00 00 00)
+  ESC_ID(rid=8): 1 (raw=01 00 00 00)
+  CTRL_MODE(rid=10): 2 (raw=02 00 00 00)
+  PMAX(rid=21): 3.140000104904175 (raw=c3 f5 48 40)
+  VMAX(rid=22): 3.0 (raw=00 00 40 40)
+  TMAX(rid=23): 5.0 (raw=00 00 a0 40)
+
+========================================================================
+[2026-11-26] [2026-11-26T09:11:59.800Z] [record_line=4817] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+起点(失能): state=0x0 pos=+2.1752 rad (+124.6°) vel=-0.002 torq=-0.004 T=26/23°C
+使能后: state=0x1 pos=+2.1752 rad
+  [+0.3rad t=0.24s] st=0x1 tgt=+2.4752 pos=+2.3156 vel=+0.644 torq=+0.043
+  [+0.3rad t=0.44s] st=0x1 tgt=+2.4752 pos=+2.4066 vel=+0.284 torq=+0.035
+  [+0.3rad t=0.65s] st=0x1 tgt=+2.4752 pos=+2.4425 vel=+0.152 torq=+0.050
+  [+0.3rad t=0.85s] st=0x1 tgt=+2.4752 pos=+2.4654 vel=+0.033 torq=+0.026
+  [-0.3rad t=0.24s] st=0x1 tgt=+1.8752 pos=+2.3288 vel=-0.795 torq=-0.043
+  [-0.3rad t=0.44s] st=0x1 tgt=+1.8752 pos=+2.1703 vel=-0.792 torq=-0.053
+  [-0.3rad t=0.65s] st=0x1 tgt=+1.8752 pos=+2.0200 vel=-0.594 torq=-0.053
+  [-0.3rad t=0.85s] st=0x1 tgt=+1.8752 pos=+1.9410 vel=-0.270 torq=-0.053
+  [-0.3rad t=1.05s] st=0x1 tgt=+1.8752 pos=+1.9012 vel=-0.097 torq=-0.031
+  [-0.3rad t=1.25s] st=0x1 tgt=+1.8752 pos=+1.8885 vel=-0.052 torq=-0.035
+  [回起点 t=0.24s] st=0x1 tgt=+2.1752 pos=+2.0159 vel=+0.673 torq=+0.031
+  [回起点 t=0.44s] st=0x1 tgt=+2.1752 pos=+2.1064 vel=+0.269 torq=+0.033
+  [回起点 t=0.65s] st=0x1 tgt=+2.1752 pos=+2.1433 vel=+0.146 torq=+0.043
+  [回起点 t=0.85s] st=0x1 tgt=+2.1752 pos=+2.1623 vel=+0.033 torq=+0.031
+结束(失能): state=0x0 pos=+2.1654 rad vel=-0.048 torq=-0.006 T=26/23°C
+
+========================================================================
+[2026-11-30] [2026-11-30T11:05:21.745Z] [record_line=4842] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== ls ===
+ls
+d bin
+x can
+x dm
+x dmscan
+x fric
+x fricramp
+x loader
+x m2006
+x m3508
+x mi
+x send0
+XRobot:/$ 
+=== can #1 ===
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=7 BO=0 EP=1 EW=1 TxFree=32
+FDCAN2: 共 3486598 帧, 3 个 ID, 溢出 0 | TEC=136 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5)
+    0x204  n=1743362 ~   5Hz  距今4294967290ms  0C B0 00 00 FF F2 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 -14  温度 20°C
+    0x202  n=1740156 ~   5Hz  距今4294967287ms  0E EF 00 00 00 0F 14 00
+        -> 电调ID 2: 角度 3823/8191 (168.0°)  转速 0 rpm  转矩电流 15  温度 20°C
+    0x006  n=3093    ~   0Hz  距今85ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$ 
+=== can #2 (+1s) ===
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=7 BO=0 EP=1 EW=1 TxFree=32
+FDCAN2: 共 3490352 帧, 3 个 ID, 溢出 0 | TEC=136 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5)
+    0x204  n=1745236 ~   5Hz  距今4294967290ms  0C B0 00 00 FF E6 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 -26  温度 20°C
+    0x202  n=1742028 ~   5Hz  距今4294967286ms  0E EF 00 00 FF D4 14 00
+        -> 电调ID 2: 角度 3823/8191 (168.0°)  转速 0 rpm  转矩电流 -44  温度 20°C
+    0x006  n=3100    ~   0Hz  距今601ms  03 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-11-30] [2026-11-30T11:07:35.941Z] [record_line=4860] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== 1) send0 2 (FDCAN2 发送零电流帧) ===
+send0 2
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN2
+XRobot:/$ 
+=== 2) mi <id> ping (关节电机 2,3,4,5 零增益通信测试) ===
+mi 2 ping
+电机2 200ms 内无反馈
+XRobot:/$ 
+mi 3 ping
+电机3 200ms 内无反馈
+XRobot:/$ 
+mi 4 ping
+电机4 200ms 内无反馈
+XRobot:/$ 
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$ 
+=== 3) can (查看发送后各总线错误计数与帧统计) ===
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=3 BO=0 EP=1 EW=1 TxFree=29
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=248 REC=127 LEC=4 BO=0 EP=1 EW=1 TxFree=30
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5)
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-11-30] [2026-11-30T11:07:46.884Z] [record_line=4867] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=3 BO=0 EP=1 EW=1 TxFree=29
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=248 REC=127 LEC=4 BO=0 EP=1 EW=1 TxFree=30
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5)
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-11-30] [2026-11-30T11:08:00.989Z] [record_line=4876] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+can clear
+CAN 统计已清零（挂起发送已取消）
+XRobot:/$ 
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=3 BO=0 EP=1 EW=1 TxFree=32
+FDCAN2: 共 3566 帧, 3 个 ID, 溢出 0 | TEC=248 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x4 (IDs: 2)
+    0x204  n=1788    ~1012Hz  距今4294967291ms  0C B0 00 00 FF E6 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 -26  温度 20°C
+    0x202  n=1790    ~1010Hz  距今4294967286ms  0E EF 00 00 FF D4 14 00
+        -> 电调ID 2: 角度 3823/8191 (168.0°)  转速 0 rpm  转矩电流 -44  温度 20°C
+    0x006  n=1       ~   0Hz  距今1759ms  02 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-11-30] [2026-11-30T11:10:19.850Z] [record_line=4900] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== 1) 当前被动状态 ===
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=7 BO=0 EP=1 EW=1 TxFree=32
+FDCAN2: 共 277715 帧, 3 个 ID, 溢出 0 | TEC=248 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x4 (IDs: 2)
+    0x204  n=138960  ~1012Hz  距今4294967290ms  0C B0 00 00 00 2B 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 43  温度 20°C
+    0x202  n=138761  ~1011Hz  距今4294967286ms  0E EF 00 00 00 16 14 00
+        -> 电调ID 2: 角度 3823/8191 (168.0°)  转速 0 rpm  转矩电流 22  温度 20°C
+    0x006  n=7       ~   0Hz  距今11872ms  02 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$ 
+=== 2) 只发 1 帧 send0 2 后立刻看错误码 ===
+send0 2
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN2
+XRobot:/$ 
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=7 BO=0 EP=1 EW=1 TxFree=32
+FDCAN2: 共 279534 帧, 3 个 ID, 溢出 0 | TEC=136 REC=127 LEC=4 BO=0 EP=1 EW=1 TxFree=31
+  0x006 已见电机ID掩码=0x4 (IDs: 2)
+    0x204  n=139865  ~1012Hz  距今501ms  0C B0 00 00 00 2B 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 43  温度 20°C
+    0x202  n=139662  ~1011Hz  距今497ms  0E EF 00 00 FF CC 14 00
+        -> 电调ID 2: 角度 3823/8191 (168.0°)  转速 0 rpm  转矩电流 -52  温度 20°C
+    0x006  n=7       ~   0Hz  距今13272ms  02 FE 01 00 4C 59 4A EF
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$ 
+=== 3) 立即 can clear 清理挂起发送并复测接收 ===
+can clear
+CAN 统计已清零（挂起发送已取消）
+XRobot:/$ 
+can
+FDCAN1: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=7 BO=0 EP=1 EW=1 TxFree=32
+FDCAN2: 共 2841 帧, 3 个 ID, 溢出 0 | TEC=136 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x4 (IDs: 2)
+    0x202  n=1422    ~1011Hz  距今4294967291ms  0E EF 00 00 FF DB 14 00
+        -> 电调ID 2: 角度 3823/8191 (168.0°)  转速 0 rpm  转矩电流 -37  温度 20°C
+    0x006  n=2       ~  35Hz  距今1372ms  02 FE 01 00 4C 59 4A EF
+    0x204  n=1431    ~1012Hz  距今4294967284ms  0C B0 00 00 00 1F 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 31  温度 20°C
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-11-30] [2026-11-30T11:12:17.168Z] [record_line=4912] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== 1) can clear ===
+can clear
+CAN 统计已清零（挂起发送已取消）
+XRobot:/$ 
+=== 2) can (接收检查) ===
+can
+FDCAN1: 共 2857 帧, 3 个 ID, 溢出 0 | TEC=128 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+  0x006 已见电机ID掩码=0x4 (IDs: 2)
+    0x202  n=1430    ~1011Hz  距今4294967293ms  0E F1 00 00 00 1F 14 00
+        -> 电调ID 2: 角度 3825/8191 (168.0°)  转速 0 rpm  转矩电流 31  温度 20°C
+    0x204  n=1436    ~1012Hz  距今4294967289ms  0C B0 00 00 FF F2 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 -14  温度 20°C
+    0x006  n=3       ~   1Hz  距今27ms  02 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=136 REC=0 LEC=0 BO=0 EP=1 EW=1 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$ 
+=== 3) send0 1 (FDCAN1 发送1帧零电流) ===
+send0 1
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN1
+XRobot:/$ 
+=== 4) 发送后 can ===
+can
+FDCAN1: 共 4894 帧, 3 个 ID, 溢出 0 | TEC=240 REC=0 LEC=4 BO=0 EP=1 EW=1 TxFree=31
+  0x006 已见电机ID掩码=0x4 (IDs: 2)
+    0x202  n=2430    ~ 865Hz  距今5ms  0E F1 00 00 00 06 14 00
+        -> 电调ID 2: 角度 3825/8191 (168.0°)  转速 0 rpm  转矩电流 6  温度 20°C
+    0x204  n=2463    ~ 874Hz  距今4294967292ms  0C B0 00 00 00 37 14 00
+        -> 电调ID 4: 角度 3248/8191 (142.7°)  转速 0 rpm  转矩电流 55  温度 20°C
+    0x006  n=4       ~   1Hz  距今760ms  02 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=136 REC=0 LEC=7 BO=0 EP=1 EW=1 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$ 
+=== FDCAN1 发送未完成，清理挂起帧 ===
+can clear
+CAN 统计已清零（挂起发送已取消）
+XRobot:/$
+
+========================================================================
+[2026-11-30] [2026-11-30T11:28:32.877Z] [record_line=4920] [USER_STATEMENT]
+------------------------------------------------------------------------
+欧姆档6m下读数0.197
+
+========================================================================
+[2026-11-30] [2026-11-30T11:57:47.746Z] [record_line=4926] [USER_STATEMENT]
+------------------------------------------------------------------------
+打开了两个c620的120欧姆，现在是0.285
+
+========================================================================
+[2026-12-01] [2026-12-01T07:41:17.482Z] [record_line=4958] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+mi 2 ping
+电机2 (FDCAN1) 原始 02 7F 32 80 67 FF FE EF
+  状态 0x0 位置原始 32562  按±12.5: -78 mrad  按±95.5: -598 mrad
+  速度 142 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+mi 3 ping
+电机3 (FDCAN1) 原始 03 71 43 7D 77 FF FE EF
+  状态 0x0 位置原始 28995  按±12.5: -1439 mrad  按±95.5: -10994 mrad
+  速度 -890 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+mi 4 ping
+电机4 (FDCAN1) 原始 04 85 49 7D D7 FF FE EF
+  状态 0x0 位置原始 34121  按±12.5: 516 mrad  按±95.5: 3944 mrad
+  速度 -758 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+mi 5 ping
+电机5 (FDCAN1) 原始 05 6C 87 81 37 FF FE EF
+  状态 0x0 位置原始 27783  按±12.5: -1901 mrad  按±95.5: -14527 mrad
+  速度 428 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+wpm_offline
+
+========================================================================
+[2026-12-03] [2026-12-03T06:59:55.111Z] [record_line=5162] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== 1) can clear + 1s 被动状态 ===
+can clear
+CAN 统计已清零（挂起发送已取消）
+XRobot:/$ 
+can
+FDCAN1: 共 3287 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5)
+    0x204  n=1645    ~1012Hz  距今4294967292ms  0D CD 00 00 FF F7 15 00
+        -> 电调ID 4: 角度 3533/8191 (155.2°)  转速 0 rpm  转矩电流 -9  温度 21°C
+    0x202  n=1646    ~1011Hz  距今4294967289ms  00 0E 00 00 FF B3 15 00
+        -> 电调ID 2: 角度 14/8191 (0.6°)  转速 0 rpm  转矩电流 -77  温度 21°C
+    0x006  n=10      ~   6Hz  距今4294967285ms  05 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$ 
+=== 2) send0 1 单帧发送测试 ===
+send0 1
+已发送 0x200 [00 00 00 00 00 00 00 00] 到 FDCAN1
+XRobot:/$ 
+can
+FDCAN1: 共 6007 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5)
+    0x204  n=3002    ~1012Hz  距今4294967292ms  0D CD 00 00 FF DA 15 00
+        -> 电调ID 4: 角度 3533/8191 (155.2°)  转速 0 rpm  转矩电流 -38  温度 21°C
+    0x202  n=3001    ~1011Hz  距今4294967289ms  00 0E 00 00 FF FD 15 00
+        -> 电调ID 2: 角度 14/8191 (0.6°)  转速 0 rpm  转矩电流 -3  温度 21°C
+    0x006  n=20      ~   7Hz  距今4294967289ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$ 
+=== 3) 测试电调 ID 2 正反转 ===
+m3508 800 500 2
+完成(FDCAN1): 正常, 电调ID 2 电流 800 持续 500 ms, 最大|转速| 1713 rpm, 末次 1713 rpm, 回报转矩 [68..920], tXRobot:/$ 
+m3508 -800 500 2
+完成(FDCAN1): 正常, 电调ID 2 电流 -800 持续 500 ms, 最大|转速| 1968 rpm, 末次 -1968 rpm, 回报转矩 [-822..-55XRobot:/$ 
+=== 4) 测试电调 ID 4 正反转 ===
+m3508 800 500 4
+完成(FDCAN1): 正常, 电调ID 4 电流 800 持续 500 ms, 最大|转速| 31 rpm, 末次 0 rpm, 回报转矩 [64..876], tx失�XRobot:/$ 
+m3508 -800 500 4
+完成(FDCAN1): 正常, 电调ID 4 电流 -800 持续 500 ms, 最大|转速| 1438 rpm, 末次 -1438 rpm, 回报转矩 [-939..47]XRobot:/$ 
+=== 5) 测试后 can ===
+can
+FDCAN1: 共 19424 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5)
+    0x204  n=9695    ~1012Hz  距今4294967293ms  05 BF 00 00 FF AA 15 00
+        -> 电调ID 4: 角度 1471/8191 (64.6°)  转速 0 rpm  转矩电流 -86  温度 21°C
+    0x202  n=9685    ~1011Hz  距今4294967289ms  0D D3 00 00 00 1A 15 00
+        -> 电调ID 2: 角度 3539/8191 (155.5°)  转速 0 rpm  转矩电流 26  温度 21°C
+    0x006  n=56      ~   6Hz  距今603ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-03] [2026-12-03T07:00:56.529Z] [record_line=5177] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+can
+FDCAN1: 共 144077 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4 5)
+    0x204  n=71879   ~1012Hz  距今4294967293ms  14 EF 00 00 00 0F 15 00
+        -> 电调ID 4: 角度 5359/8191 (235.5°)  转速 0 rpm  转矩电流 15  温度 21°C
+    0x202  n=71782   ~1011Hz  距今4294967289ms  10 22 00 00 FF E7 15 00
+        -> 电调ID 2: 角度 4130/8191 (181.4°)  转速 0 rpm  转矩电流 -25  温度 21°C
+    0x006  n=428     ~   6Hz  距今13ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-03] [2026-12-03T07:10:11.715Z] [record_line=5313] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+mi 2 ping
+电机2 (FDCAN1) 原始 02 76 D8 7F 87 FF FE EF
+  状态 0x0 位置原始 30424  按±12.5: -893 mrad  按±95.5: -6830 mrad
+  速度 -164 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+mi 3 ping
+电机3 (FDCAN1) 原始 03 70 63 7F F7 FF FE EF
+  状态 0x0 位置原始 28771  按±12.5: -1524 mrad  按±95.5: -11647 mrad
+  速度 -10 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+mi 4 ping
+电机4 (FDCAN1) 原始 04 83 C5 80 C7 FF FE EF
+  状态 0x0 位置原始 33733  按±12.5: 368 mrad  按±95.5: 2813 mrad
+  速度 274 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+mi 5 ping
+电机5 (FDCAN1) 原始 05 6B 95 7E B7 FF FE EF
+  状态 0x0 位置原始 27541  按±12.5: -1993 mrad  按±95.5: -15232 mrad
+  速度 -450 mrad/s  力矩 -4 mNm  温度字节 -2 / -17
+XRobot:/$
+
+========================================================================
+[2026-12-04] [2026-12-04T07:30:58.615Z] [record_line=7222] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+ht 1 ping
+高擎电机 1 在 FDCAN1/2/3 上 200ms 内无应答
+XRobot:/$
+can
+FDCAN1: 共 1 帧, 1 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  E:0x10100  n=1       ~   0Hz  距今500ms  0E 00 A3 01 FF FF FD FF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=3 BO=0 EP=1 EW=1 TxFree=31
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=128 REC=0 LEC=3 BO=0 EP=1 EW=1 TxFree=31
+XRobot:/$
+
+========================================================================
+[2026-12-04] [2026-12-04T07:32:53.751Z] [record_line=7273] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== PING ===
+ht 1 ping
+高擎电机 1 在线 (FDCAN1): fault=0 pos=419(0.0001rev, 15084 mdeg) vel=2(x0.25mrps) tqe=-5(0.01Nm)
+XRobot:/$
+=== TEST ===
+ht 1 test
+���擎电机 1 在线 (FDCAN1): fault=0 pos=419(0.0001rev, 15084 mdeg) vel=-2(x0.25mrps) tqe=-3(0.01Nm)
+  LEVEL(0d): tgt=0 pos=0 (0 mdeg) tqe=-67 cNm fault=0
+  UP(-9d): tgt=-250 pos=-249 (-8964 mdeg) tqe=-62 cNm fault=0
+  DN(+9d): tgt=250 pos=250 (9000 mdeg) tqe=6 cNm fault=0
+  LEVEL(0d): tgt=0 pos=0 (0 mdeg) tqe=-68 cNm fault=0
+已停止高擎电机 1
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T05:39:48.404Z] [record_line=8579] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== rl status ===
+rl status
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=1200us max=1205us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=1.00 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-5.7, 4.7, 13.1)deg up=(-0.083, -0.098, 0.992) gyro=(-0.01, 0.01, 0.00)rad/s
+  Hip[LF] ID=5 CAN1 age=1061042ms st=0 | p_mot=12.305 -> q=-12.138 (nom=0.425 off=0.168) cmd_tau=0.00Nm 74C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-1.417 -> q=-0.570 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=311717ms st=0 | p_mot=12.305 -> q=12.474 (nom=0.425 off=-0.168) cmd_tau=0.00Nm 74C
+  Hip[RR] ID=2 CAN1 age=10ms st=0 | p_mot=-0.914 -> q=-2.901 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 18C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== rl cal ===
+rl cal
+保持底盘静止，正在采样校准 BMI088 陀螺零偏...
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=1200us max=1205us
+  状态: armed=0 hw_en=0 mode=  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-5.9, 4.8, -0.2)deg up=(-0.083, -0.102, 0.991) gyro=(0.00, 0.00, 0.01)rad/s
+  Hip[LF] ID=5 CAN1 age=1061942ms st=0 | p_mot=12.305 -> q=-12.138 (nom=0.425 off=0.168) cmd_tau=0.00Nm 74C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-1.417 -> q=-0.570 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=312617ms st=0 | p_mot=12.305 -> q=12.474 (nom=0.425 off=-0.168) cmd_tau=0.00Nm 74C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=-0.914 -> q=-2.901 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 18C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T05:40:27.606Z] [record_line=8611] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== mi 2 ping ===
+mi 2 ping
+电机2 (FDCAN1) 原始 02 76 A4 7F 87 FF FE EF
+  状态 0x0 位置原始 30372  按±12.5: -913 mrad  按±95.5: -6981 mrad
+  速度 -164 mrad/s  力矩 -4 mNm  温度字节
+=== mi 3 ping ===
+mi 3 ping
+电机3 (FDCAN1) 原始 03 71 7D 7F 37 FF FE EF
+  状态 0x0 位置原始 29053  按±12.5: -1416 mrad  按±95.5: -10825 mrad
+  速度 -274 mrad/s  力矩 -4 mNm  温度字�
+=== mi 4 ping ===
+mi 4 ping
+电机4 200ms 内无反馈
+XRobot:/$
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== mi 1 ping ===
+mi 1 ping
+电机1 200ms 内无反馈
+XRobot:/$
+=== mi 6 ping ===
+mi 6 ping
+电机6 200ms 内无反馈
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T05:42:16.046Z] [record_line=8687] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+ID 1: no reply
+mi 2 ping
+电机2 (FDCAN1) 原始 02 76 A4 80 C7 FF FE EF
+  状态 0x0 位置原始 30372  按±12.5: -913 mrad  按±95.5: -6981 mrad
+  速度 274 mrad/s  力矩 -4 mNm  温度字节 -
+mi 3 ping
+电机3 (FDCAN1) 原始 03 71 7D 7F A7 FF FE EF
+  状态 0x0 位置原始 29053  按±12.5: -1416 mrad  按±95.5: -10825 mrad
+  速度 -120 mrad/s  力矩 -4 mNm  温度字�
+ID 4: no reply
+ID 5: no reply
+ID 6: no reply
+ID 7: no reply
+ID 8: no reply
+ID 9: no reply
+ID 10: no reply
+ID 11: no reply
+ID 12: no reply
+ID 13: no reply
+ID 14: no reply
+ID 15: no reply
+
+========================================================================
+[2026-12-08] [2026-12-08T05:42:59.682Z] [record_line=8703] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+can
+FDCAN1: 共 87966 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4    0x202  n=43893   ~1011Hz  距今4294967292ms  10 7B 00 00 FF BD 12 00
+        -> 电调ID 2: 角度 4219/8191 (185.4°)  转速 0 rpm  转矩电流 -67  温度 18°C
+    0x204  n=43955   ~1012Hz  距今4294967289ms  0D D4 00 00 FF DD 13 00
+        -> 电调ID 4: 角度 3540/8191 (155.5°)  转速 0 rpm  转矩电流 -35  温度 19°C
+    0x006  n=130     ~   3Hz  距今647ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T05:51:53.378Z] [record_line=9015] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== selftest ===
+selftest
+MCU: DEV=0x483 REV=0x1001 Flash=1024KB
+UID: 001C0028-32335111-31333635
+CLK: SYS=480MHz HCLK=240MHz PCLK1=120MHz FreeHeap=46368BMI088 ACC : OK ID=0x1E(预期0x1E) raw=(-108, -132, 1327)
+BMI088 GYRO: OK ID=0x0F(预期0x0F) raw=(-5, 6, -8)
+ADC1: CH4=2057mV CH19=1505mV
+GPIO: KEY(PA15)=1 PWR_5V=1 PWR_24V_1=1 PWR_24
+=== rl cal ===
+rl cal
+保持底盘静止，正在采样校准 BMI088 陀螺零偏...
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 0次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-5.7, 4.8, -0.2)deg up=(-0.084, -0.098, 0.992) gyro=(0.00, 0.00, 0.00)rad/s
+  Hip[LF] ID=5 未收到 0x006 反馈 (off=0.168, nom=0.425)
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-1.417 -> q=-0.570 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 未收到 0x006 反馈 (off=-0.168, nom=0.425)
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=-0.914 -> q=-2.901 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 18C
+  Whl[R] ESC=4 CAN1 age=4294967282ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== rl bench 100 ===
+rl bench 100
+  chassis_actor(125D): 100次 | min=0us avg=0us max=0us | action=[-0.241, 0.226, -0.365, 0.387, 0.188, 0.081]
+  full_actor(145D): 100次 | min=0us avg=0us max=0us | action=[0.211, -0.030, 0.255, 0.036, 0.562, 0.198]
+XRobot:/$
+=== rl scale 0.25 ===
+rl scale 0.25
+已设置安全力矩增益 scale=0.25
+XRobot:/$
+=== rl ping ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABL  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-5.8, 4.7, -0.2)deg up=(-0.082, -0.100, 0.992) gyro=(0.00, 0.00, 0.00)rad/s
+  Hip[LF] ID=5 未收到 0x006 反馈 (off=0.168, nom=0.425)
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-1.417 -> q=-0.570 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 未收到 0x006 反馈 (off=-0.168, nom=0.425)
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=-0.914 -> q=-2.901 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 18C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 54833 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0xC (IDs: 2 3)
+    0x204  n=27395   ~1012Hz  距今4294967293ms  0D D5 00 00 00 11 13 00
+        -> 电调ID 4: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 17  温度 19°C
+    0x202  n=27362   ~1011Hz  距今4294967288ms  10 7B 00 00 FF ED 12 00
+        -> 电调ID 2: 角度 4219/8191 (185.4°)  转速 0 rpm  转矩电流 -19  温度 18°C
+    0x006  n=88      ~   3Hz  距今210ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T07:45:49.764Z] [record_line=9035] [USER_STATEMENT]
+------------------------------------------------------------------------
+插好了，重新检测
+
+========================================================================
+[2026-12-08] [2026-12-08T07:46:15.786Z] [record_line=9048] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== rl ping ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-5.8, 4.7, 111.9)deg up=(-0.082, -0.101, 0.992) gyro=(0.00, 0.00, 0.00)rad/s
+  Hip[LF] ID=5 未收到 0x006 反馈 (off=0.168, nom=0.425)
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-1.417 -> q=-0.570 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.176 -> q=0.344 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=-0.889 -> q=-2.876 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== mi 2 ping ===
+mi 2 ping
+电机2 (FDCAN1) 原始 02 76 E6 7F 07 FF FE EF
+  状态 0x0 位置原始 30438  按±12.5: -888 mrad  按±95.5: -6789 mrad
+  速度 -340 mrad/s  力矩 -4 mNm  温度字节
+=== mi 3 ping ===
+mi 3 ping
+电机3 (FDCAN1) 原始 03 71 7D 7F 27 FF FE EF
+  状态 0x0 位置原始 29053  按±12.5: -1416 mrad  按±95.5: -10825 mrad
+  速度 -296 mrad/s  力矩 -4 mNm  温度字�
+=== mi 4 ping ===
+mi 4 ping
+电机4 (FDCAN1) 原始 04 81 CC 7E B7 FF FE EF
+  状态 0x0 位置原始 33228  按±12.5: 175 mrad  按±95.5: 1342 mrad
+  速度 -450 mrad/s  力矩 -4 mNm  温度字节 -2
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 1218 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4    0x202  n=611     ~1011Hz  距今4294967293ms  10 1D 00 00 FF FD 13 00
+        -> 电调ID 2: 角度 4125/8191 (181.2°)  转速 0 rpm  转矩电流 -3  温度 19°C
+    0x204  n=616     ~1011Hz  距今4294967288ms  0D D4 00 00 00 49 13 00
+        -> 电调ID 4: 角度 3540/8191 (155.5°)  转速 0 rpm  转矩电流 73  温度 19°C
+    0x006  n=3       ~ 400Hz  距今512ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T07:46:38.968Z] [record_line=9063] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== rl ping ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-5.8, 4.7, 112.3)deg up=(-0.082, -0.101, 0.991) gyro=(0.01, 0.00, 0.01)rad/s
+  Hip[LF] ID=5 未收到 0x006 反馈 (off=0.168, nom=0.425)
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-1.417 -> q=-0.570 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=9ms st=0 | p_mot=0.176 -> q=0.344 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=-0.889 -> q=-2.876 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  Whl[R] ESC=4 CAN1 age=4294967282ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T07:46:56.082Z] [record_line=9070] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+can clear
+CAN 统计已清零（挂起发送已取消）
+XRobot:/$
+can
+FDCAN1: 共 5702 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x1C (IDs: 2 3 4    0x202  n=2847    ~1011Hz  距今4294967293ms  10 1D 00 00 FF FD 13 00
+        -> 电调ID 2: 角度 4125/8191 (181.2°)  转速 0 rpm  转矩电流 -3  温度 19°C
+    0x204  n=2855    ~1013Hz  距今4294967289ms  0D D4 00 00 00 00 13 00
+        -> 电调ID 4: 角度 3540/8191 (155.5°)  转速 0 rpm  转矩电流 0  温度 19°C
+    0x006  n=12      ~   5Hz  距今146ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T07:50:12.398Z] [record_line=9091] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== mi 5 ping ===
+mi 5 ping
+电机5 (FDCAN1) 原始 05 6C C1 82 17 FF FE EF
+  状态 0x0 位置原始 27841  按±12.5: -1879 mrad  按±95.5: -14358 mrad
+  速度 736 mrad/s  力矩 -4 mNm  温度字节
+=== rl ping ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-6.8, 2.2, 112.0)deg up=(-0.038, -0.119, 0.992) gyro=(0.00, -0.01, -0.01)rad/s
+  Hip[LF] ID=5 CAN1 age=23ms st=0 | p_mot=-1.879 -> q=2.047 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-1.417 -> q=-0.570 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=9ms st=0 | p_mot=0.176 -> q=0.344 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=-0.889 -> q=-2.876 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 3075 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4    0x204  n=1534    ~1013Hz  距今4294967293ms  0D D5 00 00 FF DD 13 00
+        -> 电调ID 4: 角度 3541/8191 (155.6°)  转速 0 rpm  转矩电流 -35  温度 19°C
+    0x006  n=18      ~  11Hz  距今12ms  03 FE 01 00 4C 59 4A EF
+    0x202  n=1537    ~1011Hz  距今4294967287ms  10 1D 00 00 00 35 13 00
+        -> 电调ID 2: 角度 4125/8191 (181.2°)  转速 0 rpm  转矩电流 53  温度 19°C
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T07:59:06.337Z] [record_line=9200] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== rl cal ===
+rl cal
+保持底盘静止，正在采样校准 BMI088 陀螺零偏...
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABL  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-6.9, 2.4, -0.2)deg up=(-0.043, -0.121, 0.992) gyro=(-0.01, 0.00, -0.01)rad/s
+  Hip[LF] ID=5 CAN1 age=533638ms st=0 | p_mot=-1.879 -> q=2.047 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.260 -> q=0.428 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=-0.293 -> q=-2.280 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== rl zero nom ===
+rl zero nom
+失败: Hip[LF] ID=5 无实时反馈，拒绝写入零点
+XRobot:/$
+=== rl status ===
+rl status
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=400Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-6.8, 2.4, -0.2)deg up=(-0.042, -0.119, 0.992) gyro=(0.00, 0.00, 0.00)rad/s
+  Hip[LF] ID=5 CAN1 age=534838ms st=0 | p_mot=-1.879 -> q=2.047 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.260 -> q=0.428 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=-0.293 -> q=-2.280 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T07:59:23.091Z] [record_line=9207] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 1016 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x1C (IDs: 2 3 4    0x204  n=511     ~1013Hz  距今4294967293ms  12 5C 00 00 00 17 13 00
+        -> 电调ID 4: 角度 4700/8191 (206.5°)  转速 0 rpm  转矩电流 23  温度 19°C
+    0x202  n=514     ~1011Hz  距今4294967289ms  0C 45 00 00 FF ED 13 00
+        -> 电调ID 2: 角度 3141/8191 (138.0°)  转速 0 rpm  转矩电流 -19  温度 19°C
+    0x006  n=3       ~ 500Hz  距今132ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T08:00:56.635Z] [record_line=9223] [USER_STATEMENT]
+------------------------------------------------------------------------
+重新插好了
+
+========================================================================
+[2026-12-08] [2026-12-08T08:01:28.837Z] [record_line=9228] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+[ping 1] mi 5 ping
+电机5 (FDCAN1) 原始 05 6B F9 81 37 FF FE EF
+  状态 0x0 位置原始 27641  按±12.5: -1955 mrad  按±95.5: -14941 mrad
+  速度 428 mrad/s  力矩 -4 mNm  温度字节
+[ping 2] mi 5 ping
+电机5 (FDCAN1) 原始 05 6B F9 81 37 FF FE EF
+  状态 0x0 位置原始 27641  按±12.5: -1955 mrad  按±95.5: -14941 mrad
+  速度 428 mrad/s  力矩 -4 mNm  温度字节
+[ping 3] mi 5 ping
+电机5 (FDCAN1) 原始 05 6B F8 81 37 FF FE EF
+  状态 0x0 位置原始 27640  按±12.5: -1956 mrad  按±95.5: -14943 mrad
+  速度 428 mrad/s  力矩 -4 mNm  温度字节
+=== rl cal ===
+rl cal
+保持底盘静止，正在采样校准 BMI088 陀螺零偏...
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-6.1, 6.0, -0.3)deg up=(-0.105, -0.106, 0.989) gyro=(0.00, 0.00, 0.00)rad/s
+  Hip[LF] ID=5 CAN1 age=660ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=8ms st=0 | p_mot=0.260 -> q=0.428 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.404 -> q=-1.583 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  Whl[R] ESC=4 CAN1 age=4294967282ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== rl zero nom ===
+rl zero nom
+失败: Hip[LF] ID=5 无实时反馈，拒绝写入零点
+XRobot:/$
+=== rl status ===
+rl status
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-6.1, 6.0, -0.3)deg up=(-0.105, -0.106, 0.989) gyro=(0.00, 0.00, 0.00)rad/s
+  Hip[LF] ID=5 CAN1 age=1860ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.260 -> q=0.428 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.405 -> q=-1.582 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T08:05:12.906Z] [record_line=9367] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== rl ping ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 100次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-6.1, 6.1, -3.7)deg up=(-0.106, -0.106, 0.989) gyro=(0.00, 0.00, 0.01)rad/s
+  Hip[LF] ID=5 CAN1 age=225135ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.260 -> q=0.428 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.405 -> q=-1.582 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967284ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 19C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 2437 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4    0x204  n=1219    ~1012Hz  距今4294967293ms  0D C9 00 00 FF E8 14 00
+        -> 电调ID 4: 角度 3529/8191 (155.0°)  转速 0 rpm  转矩电流 -24  温度 20°C
+    0x202  n=1221    ~1011Hz  距今4294967289ms  10 D9 00 00 00 0A 13 00
+        -> 电调ID 2: 角度 4313/8191 (189.5°)  转速 0 rpm  转矩电流 10  温度 19°C
+    0x006  n=9       ~  47Hz  距今632ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T08:05:30.995Z] [record_line=9385] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== mi 3 ping ===
+mi 3 ping
+电机3 (FDCAN1) 原始 03 6A 97 80 67 FF FE EF
+  状态 0x0 位置原始 27287  按±12.5: -2090 mrad  按±95.5: -15972 mrad
+  速度 142 mrad/s  力矩 -4 mNm  温度字节
+=== mi 4 ping ===
+mi 4 ping
+电机4 (FDCAN1) 原始 04 82 A8 80 67 FF FE EF
+  状态 0x0 位置原始 33448  按±12.5: 259 mrad  按±95.5: 1983 mrad
+  速度 142 mrad/s  力矩 -4 mNm  温度字节 -2
+=== mi 2 ping ===
+mi 2 ping
+电机2 (FDCAN1) 原始 02 84 24 80 67 FF FE EF
+  状态 0x0 位置原始 33828  按±12.5: 404 mrad  按±95.5: 3090 mrad
+  速度 142 mrad/s  力矩 -4 mNm  温度字节 -2
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 711 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x1C (IDs: 2 3 4    0x204  n=358     ~1011Hz  距今4294967293ms  0D C9 00 00 00 06 14 00
+        -> 电调ID 4: 角度 3529/8191 (155.0°)  转速 0 rpm  转矩电流 6  温度 20°C
+    0x202  n=362     ~1011Hz  距今4294967288ms  10 D9 00 00 FF ED 13 00
+        -> 电调ID 2: 角度 4313/8191 (189.5°)  转速 0 rpm  转矩电流 -19  温度 19°C
+    0x006  n=3       ~ 500Hz  距今156ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T08:19:43.256Z] [record_line=9401] [USER_STATEMENT]
+------------------------------------------------------------------------
+固定好了，重新检测
+
+========================================================================
+[2026-12-08] [2026-12-08T08:19:59.105Z] [record_line=9406] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+[ID5 ping 1] mi 5 ping
+电机5 (FDCAN1) 原始 05 6B F8 7F F7 FF FE EF
+  状态 0x0 位置原始 27640  按±12.5: -1956 mrad  按±95.5: -14943 mrad
+  速度 -10 mrad/s  力矩 -4 mNm  温度字节
+[ID5 ping 2] mi 5 ping
+电机5 (FDCAN1) 原始 05 6B F8 7F F7 FF FE EF
+  状态 0x0 位置原始 27640  按±12.5: -1956 mrad  按±95.5: -14943 mrad
+  速度 -10 mrad/s  力矩 -4 mNm  温度字节
+[ID5 ping 3] mi 5 ping
+电机5 (FDCAN1) 原始 05 6B F8 81 37 FF FE EF
+  状态 0x0 位置原始 27640  按±12.5: -1956 mrad  按±95.5: -14943 mrad
+  速度 428 mrad/s  力矩 -4 mNm  温度字节
+[ID5 ping 4] mi 5 ping
+电机5 (FDCAN1) 原始 05 6B F8 7F F7 FF FE EF
+  状态 0x0 位置原始 27640  按±12.5: -1956 mrad  按±95.5: -14943 mrad
+  速度 -10 mrad/s  力矩 -4 mNm  温度字节
+=== rl ping ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 0次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=1.00 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-3.9, -1.8, -34.4)deg up=(0.031, -0.069, 0.997) gyro=(0.01, 0.00, 0.00)rad/s
+  Hip[LF] ID=5 CAN1 age=375ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.229 -> q=0.397 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.348 -> q=-1.639 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 2540 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x3C (IDs: 2 3 4    0x204  n=1270    ~1012Hz  距今4294967293ms  0D C2 00 00 00 35 14 00
+        -> 电调ID 4: 角度 3522/8191 (154.7°)  转速 0 rpm  转矩电流 53  温度 20°C
+    0x006  n=10      ~  15Hz  距今653ms  03 FE 01 00 4C 59 4A EF
+    0x202  n=1274    ~1011Hz  距今4294967286ms  0F 00 00 00 FF DE 14 00
+        -> 电调ID 2: 角度 3840/8191 (168.7°)  转速 0 rpm  转矩电流 -34  温度 20°C
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T08:20:17.881Z] [record_line=9431] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== rl ping #1 ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 0次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=1.00 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-3.9, -1.8, -35.8)deg up=(0.031, -0.069, 0.997) gyro=(0.00, 0.00, -0.01)rad/s
+  Hip[LF] ID=5 CAN1 age=18955ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.229 -> q=0.397 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.348 -> q=-1.639 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== rl ping #2 ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 0次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=1.00 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-3.9, -1.8, -35.8)deg up=(0.031, -0.068, 0.997) gyro=(0.00, 0.00, 0.00)rad/s
+  Hip[LF] ID=5 CAN1 age=19405ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.229 -> q=0.397 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.348 -> q=-1.639 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== rl ping #3 ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 0次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=1.00 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-3.9, -1.8, -35.8)deg up=(0.031, -0.068, 0.997) gyro=(0.00, 0.00, -0.01)rad/s
+  Hip[LF] ID=5 CAN1 age=19855ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.229 -> q=0.397 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.348 -> q=-1.639 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T08:20:36.710Z] [record_line=9451] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== mi 3 ping ===
+mi 3 ping
+电机3 (FDCAN1) 原始 03 6A 97 7F F7 FF FE EF
+  状态 0x0 位置原始 27287  按±12.5: -2090 mrad  按±95.5: -15972 mrad
+  速度 -10 mrad/s  力矩 -4 mNm  温度字节
+=== mi 4 ping ===
+mi 4 ping
+电机4 (FDCAN1) 原始 04 82 58 7F 87 FF FE EF
+  状态 0x0 位置原始 33368  按±12.5: 229 mrad  按±95.5: 1750 mrad
+  速度 -164 mrad/s  力矩 -4 mNm  温度字节 -2
+=== mi 2 ping ===
+mi 2 ping
+电机2 (FDCAN1) 原始 02 83 8F 7F 87 FF FE EF
+  状态 0x0 位置原始 33679  按±12.5: 347 mrad  按±95.5: 2656 mrad
+  速度 -164 mrad/s  力矩 -4 mNm  温度字节 -2
+=== mi 5 ping ===
+mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 707 帧, 2 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x1C (IDs: 2 3 4    0x204  n=358     ~1011Hz  距今4294967293ms  0D C2 00 00 FF EC 14 00
+        -> 电调ID 4: 角度 3522/8191 (154.7°)  转速 0 rpm  转矩电流 -20  温度 20°C
+    0x202  n=362     ~1011Hz  距今4294967288ms  0F 00 00 00 00 16 14 00
+        -> 电调ID 2: 角度 3840/8191 (168.7°)  转速 0 rpm  转矩电流 22  温度 20°C
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-08] [2026-12-08T08:21:18.235Z] [record_line=9467] [USER_STATEMENT]
+------------------------------------------------------------------------
+再试试
+
+========================================================================
+[2026-12-08] [2026-12-08T08:21:36.678Z] [record_line=9472] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+rl scale 0.25
+已设置安全力矩增益 scale=0.25
+XRobot:/$
+can clear
+CAN 统计已清零（挂起发送已取消）
+XRobot:/$
+[ID5 #1] mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+[ID5 #2] mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+[ID5 #3] mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+[ID5 #4] mi 5 ping
+电机5 200ms 内无反馈
+XRobot:/$
+=== rl ping #1 ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 0次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-3.9, -1.8, -41.4)deg up=(0.031, -0.068, 0.997) gyro=(0.00, 0.01, 0.00)rad/s
+  Hip[LF] ID=5 CAN1 age=97845ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.229 -> q=0.397 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.348 -> q=-1.639 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  Whl[R] ESC=4 CAN1 age=4294967282ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== rl ping #2 ===
+rl ping
+=== RL 底盘平衡状态 ===
+  模型: chassis_actor(125D) | init=1 | 推理: 0次 (失败0) 耗时 last=0us max=0us
+  状态: armed=0 hw_en=0 mode=DISABLED fault=NONE | MIT=imp(20kHz) scale=0.25 | loop=500Hz stack余=1845W
+  IMU : online=1 (acc=0x1E gyro=0x0F) RPY=(-3.9, -1.8, -41.5)deg up=(0.031, -0.069, 0.997) gyro=(0.00, 0.00, 0.01)rad/s
+  Hip[LF] ID=5 CAN1 age=98395ms st=0 | p_mot=-1.956 -> q=2.124 (nom=0.425 off=0.168) cmd_tau=0.00Nm -2C
+  Hip[LR] ID=3 CAN1 age=10ms st=0 | p_mot=-2.091 -> q=0.103 (nom=-0.225 off=-1.987) cmd_tau=0.00Nm -2C
+  Hip[RF] ID=4 CAN1 age=10ms st=0 | p_mot=0.229 -> q=0.397 (nom=0.425 off=-0.168) cmd_tau=0.00Nm -2C
+  Hip[RR] ID=2 CAN1 age=9ms st=0 | p_mot=0.348 -> q=-1.639 (nom=-0.225 off=1.987) cmd_tau=0.00Nm -2C
+  Whl[L] ESC=2 CAN1 age=4294967285ms | rpm=0 (sgn=1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  Whl[R] ESC=4 CAN1 age=4294967283ms | rpm=0 (sgn=-1) -> dq=0.00rad/s cmd_tau=0.00Nm 20C
+  CMD : en=0 vx=0.00m/s wz=0.00rad/s dz=0.000m
+XRobot:/$
+=== can ===
+can
+FDCAN1: 共 3053 帧, 3 个 ID, 溢出 0 | TEC=0 REC=0 LEC=0 BO=0 EP=0 EW=0 TxFree=32
+  0x006 已见电机ID掩码=0x1C (IDs: 2 3 4    0x204  n=1522    ~1011Hz  距今4294967293ms  0D C2 00 00 00 56 14 00
+        -> 电调ID 4: 角度 3522/8191 (154.7°)  转速 0 rpm  转矩电流 86  温度 20°C
+    0x202  n=1525    ~1011Hz  距今4294967289ms  0F 00 00 00 00 16 14 00
+        -> 电调ID 2: 角度 3840/8191 (168.7°)  转速 0 rpm  转矩电流 22  温度 20°C
+    0x006  n=18      ~  21Hz  距今324ms  03 FE 01 00 4C 59 4A EF
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0 | TEC=0 REC=0 LEC=7 BO=0 EP=0 EW=0 TxFree=32
+XRobot:/$
+
+========================================================================
+[2026-12-12] [2026-12-12T13:33:21.684Z] [record_line=10979] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+=== can ===
+can
+FDCAN1: 共 1664570 帧, 1 个 ID, 溢出 0
+    0x203  n=1664570 ~1001Hz  距今1ms  10 86 00 00 FF F9 00 00
+        -> 电调ID 3: 角度 4230/8191 (185.8°)  转速 0 rpm  转矩电流 -7  温度 0°C
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0
+XRobot:/$ 
+=== loader ===
+loader
+用法: loader <电调ID 1..4> <目标转速 -6000..6000> <秒 1..300>
+XRobot:/$
+
+========================================================================
+[2026-12-12] [2026-12-12T13:37:44.616Z] [record_line=11019] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+can
+FDCAN1: 共 134271 帧, 1 个 ID, 溢出 0
+    0x203  n=134271  ~1000Hz  距今43374ms  12 F0 04 6F 01 54 00 00
+        -> 电调ID 3: 角度 4848/8191 (213.0°)  转速 1135 rpm  转矩电流 340  温度 0°C
+FDCAN2: 共 0 帧, 0 个 ID, 溢出 0
+FDCAN3: 共 0 帧, 0 个 ID, 溢出 0
+XRobot:/$
+
+========================================================================
+[2026-12-14] [2026-12-14T10:53:38.829Z] [record_line=11247] [USER_STATEMENT]
+------------------------------------------------------------------------
+重新通过无线烧写器和 Pico 2W 的蓝牙和 WiFi 进行无线调试，并烧录最新版本的XR模块，同时连接我们的无线功率计，现在开始进行总线测试。
+
+我现在断掉了所有的电机，仅保留轮腿左前和轮腿右前电机连接在总线。，我需要通过板内的传感器和所有已知的参数来判断，是我们电机的电阻问题，还是整个总线的其他问题。
+
+因为我在测试途中发现，4 个电机只要全部连接，就必定有一个电机根本无法通信。
+
+========================================================================
+[2026-12-14] [2026-12-14T12:26:50.484Z] [record_line=12163] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+Counter({('0x82', 84): 298, ('0x84', 36): 36}) invalid 0
+seq uptime mode fault flags mask loop (180, 280321, 0, 0, 132, 0, 300) (223, 286301, 0, 0, 132, 0, 500) states [((0, 0, 132, 0, 500), 281), ((0, 0, 132, 0, 300), 17)] seq breaks 2
+
+========================================================================
+[2026-12-14] [2026-12-14T12:29:59.386Z] [record_line=12330] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+{"state":"complete","target":"stm32h7x.cfg","devices":[{"deviceId":"5-1.4.3.3","identity":null,"targetLabel":"","targetCore":"","reason":"OPENOCD_TIMEOUT"}]}
+
+========================================================================
+[2026-12-14] [2026-12-14T12:38:30.001Z] [record_line=12390] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+{"state":"complete","target":"stm32h7x.cfg","devices":[{"deviceId":"5-1.4.3.3","identity":null,"targetLabel":"","targetCore":"","reason":"OPENOCD_TIMEOUT"}]}
+
+========================================================================
+[2026-12-14] [2026-12-14T12:41:13.917Z] [record_line=12506] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+{"state":"complete","target":"stm32h7x.cfg","devices":[{"deviceId":"5-1.4.3.3","identity":null,"targetLabel":"","targetCore":"","reason":"OPENOCD_TIMEOUT"}]}
+
+========================================================================
+[2026-12-14] [2026-12-14T12:42:28.536Z] [record_line=12542] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+{"state":"complete","target":"stm32h7x.cfg","devices":[{"deviceId":"5-1.4.3.3","identity":null,"targetLabel":"","targetCore":"","reason":"OPENOCD_TIMEOUT"}]}
+
+========================================================================
+[2026-12-14] [2026-12-14T12:55:01.227Z] [record_line=12985] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+{"state":"complete","target":"stm32h7x.cfg","devices":[{"deviceId":"5-1.4.3.3","identity":null,"targetLabel":"","targetCore":"","reason":"OPENOCD_TIMEOUT"}]}
+
+========================================================================
+[2026-12-14] [2026-12-14T12:39:32.463Z] [record_line=12453] [DEVICE_OR_BUS_OUTPUT]
+------------------------------------------------------------------------
+<title>WiFi 配网</title>
+  <link rel="stylesheet" href="/app.css">
+        <div class="sub">WiFi 配网</div>
+        <a class="tab active" href="/provision.html">WiFi 配网</a>
+        <a class="tab" href="/">返回主页面</a>
+          <button class="secondary" type="button" onclick="location.href='/'">返回主页面</button>
+          setMsg('msg', `连接成功，设备 IP: ${data.ip}`);
+          setTimeout(() => { location.href = `http://${data.ip}/`; }, 1200);
+          setMsg('msg', `连接失败，设备已保持配网模式: ${data.reason}`);
+
