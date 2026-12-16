@@ -18,7 +18,10 @@ constexpr std::uint32_t kControlPeriodMs = 2U;  // 500 Hz
 constexpr float kControlDt = 0.002f;
 constexpr std::uint32_t kImuTimeoutMs = 20U;
 constexpr std::uint32_t kMotorTimeoutMs = 120U;
-constexpr std::uint32_t kHipEnableWarmupTicks = 15U;  // 30 ms 供小米电机完成 0xFC FOC 使能切换
+constexpr std::uint32_t kHipEnableWarmupTicks = 16U;  // 32 ms：分拍发完 4 路 0xFC 使能后再节拍零增益预热
+constexpr std::uint32_t kPacedPingAckWaitMs = 24U;    // 覆盖 ≤2ms 唤醒 + 4 拍节拍轮询(6ms) + 电机回包余量
+constexpr std::uint32_t kStandbyHipPingDivider = 4U;  // 待命态每 8ms 轮询 1 路/总线（单总线 32ms/路）
+constexpr std::uint32_t kStandbyWheelZeroDivider = 10U;  // 待命态 50 Hz 维持轮毂零电流
 constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
 
 constexpr std::array<float, control::kRlNumHips> kPresetHipZeroOffsets{
@@ -70,10 +73,24 @@ bool SendStdFrame(LibXR::CAN* can, std::uint32_t id, const drivers::CanPayload& 
   return can->AddMessage(pack) == LibXR::ErrorCode::OK;
 }
 
+std::size_t ResolveHipBus(const HipMotorFeedbackSlot& slot, bool seen_ok, std::uint8_t seen_bus,
+                          std::size_t fallback_bus) {
+  if (seen_ok && seen_bus < ChassisBalanceApp::kCanBusCount) {
+    return seen_bus;
+  }
+  if (slot.bus_known.load(std::memory_order_acquire)) {
+    const std::uint8_t kb = slot.known_bus.load(std::memory_order_relaxed);
+    if (kb < ChassisBalanceApp::kCanBusCount) {
+      return kb;
+    }
+  }
+  return fallback_bus;
+}
+
 }  // namespace
 
 ChassisBalanceApp::ChassisBalanceApp()
-    : controller_(control::PresetRlChassisParams(control::RlModelKind::kChassisOnly)) {
+    : controller_(control::PresetRlChassisParams(control::RlModelKind::kFullVehicle)) {
   spi_mutex_ = xSemaphoreCreateMutexStatic(&spi_mutex_buf_);
   ctrl_mutex_ = xSemaphoreCreateMutexStatic(&ctrl_mutex_buf_);
 }
@@ -98,7 +115,11 @@ void ChassisBalanceApp::Start(LibXR::CAN* can0, LibXR::CAN* can1, LibXR::CAN* ca
 void ChassisBalanceApp::OnCanIsr(std::size_t bus, std::uint32_t id, bool extended,
                                  const std::uint8_t* data, std::uint8_t dlc,
                                  std::uint32_t now_ms) {
-  if (extended || dlc < 8U || data == nullptr || bus >= kCanBusCount) {
+  if (bus >= kCanBusCount) {
+    return;
+  }
+  bus_rx_seen_[bus].store(true, std::memory_order_relaxed);
+  if (extended || dlc < 8U || data == nullptr) {
     return;
   }
 
@@ -112,9 +133,15 @@ void ChassisBalanceApp::OnCanIsr(std::size_t bus, std::uint32_t id, bool extende
     const std::uint8_t mid = payload[0] & 0x0FU;
     for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
       if (hip_ids_[k] != mid) continue;
+      auto& slot = hip_slots_[k];
+      slot.known_bus.store(static_cast<std::uint8_t>(bus), std::memory_order_relaxed);
+      slot.bus_known.store(true, std::memory_order_release);
+      if (drivers::IsXiaomiHeartbeatFrame(payload)) {
+        // 过滤 ~1Hz 待机心跳签名帧 (0xFE 01 00 4C 59 4A EF)，避免覆盖 MIT 位置/速度与刷新在线时间戳
+        return;
+      }
       drivers::MitFeedback decoded{};
       if (!drivers::DecodeFeedback(payload, hip_range_, decoded)) return;
-      auto& slot = hip_slots_[k];
       const std::uint32_t s = slot.seq.load(std::memory_order_relaxed);
       slot.seq.store(s + 1U, std::memory_order_relaxed);
       std::atomic_signal_fence(std::memory_order_acq_rel);
@@ -203,6 +230,27 @@ bool ChassisBalanceApp::ReadWheelSnapshot(std::size_t idx, drivers::DjiFeedback&
     }
   }
   return false;
+}
+
+std::uint32_t ChassisBalanceApp::CollectOnlineMotorMask(std::uint32_t now_ms) const {
+  std::uint32_t mask = 0U;
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    drivers::MitFeedback fb{};
+    std::uint32_t ms = 0, cnt = 0;
+    std::uint8_t bus = 0;
+    if (ReadHipSnapshot(k, fb, ms, bus, cnt) && (now_ms - ms) <= kMotorTimeoutMs) {
+      mask |= (1U << k);
+    }
+  }
+  for (std::size_t w = 0; w < control::kRlNumWheels; ++w) {
+    drivers::DjiFeedback fb{};
+    std::uint32_t ms = 0, cnt = 0;
+    std::uint8_t bus = 0;
+    if (ReadWheelSnapshot(w, fb, ms, bus, cnt) && (now_ms - ms) <= kMotorTimeoutMs) {
+      mask |= (1U << (4U + w));
+    }
+  }
+  return mask;
 }
 
 bool ChassisBalanceApp::AcquireSpi2(std::uint32_t timeout_ms) {
@@ -371,6 +419,10 @@ bool ChassisBalanceApp::PollBmi088Step(float dt, std::uint32_t now_ms) {
 
 std::size_t ChassisBalanceApp::DefaultHipBus() const {
   for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if (hip_slots_[k].bus_known.load(std::memory_order_acquire)) {
+      const std::uint8_t b = hip_slots_[k].known_bus.load(std::memory_order_relaxed);
+      if (b < kCanBusCount) return b;
+    }
     drivers::MitFeedback fb{};
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t b = 0;
@@ -393,41 +445,120 @@ std::size_t ChassisBalanceApp::DefaultWheelBus() const {
   return DefaultHipBus();
 }
 
-void ChassisBalanceApp::SendZeroGainHipPing(bool broadcast_unknown_buses) {
-  const drivers::MitCommand zero_cmd{};
-  const drivers::CanPayload zero_payload = drivers::EncodeCommand(zero_cmd, hip_range_);
-  const std::size_t fallback_bus = DefaultWheelBus();
+void ChassisBalanceApp::RequestHipPing(bool broadcast_unknown_buses) {
+  if (broadcast_unknown_buses) {
+    ping_bcast_seq_.fetch_add(1U, std::memory_order_release);
+  } else {
+    ping_req_seq_.fetch_add(1U, std::memory_order_release);
+  }
+}
+
+std::uint8_t ChassisBalanceApp::StepPacedHipPing(std::uint8_t candidate_hip_mask,
+                                                 bool broadcast_unknown_buses) {
+  std::array<bool, control::kRlNumHips> hip_bus_known{};
+  std::array<std::uint8_t, control::kRlNumHips> hip_known_bus{};
+  std::array<bool, kCanBusCount> bus_rx_seen{};
+  std::uint8_t valid_buses = 0U;
+
+  for (std::size_t b = 0; b < kCanBusCount; ++b) {
+    bus_rx_seen[b] = bus_rx_seen_[b].load(std::memory_order_relaxed);
+    if (can_[b] != nullptr) {
+      valid_buses = static_cast<std::uint8_t>(valid_buses | static_cast<std::uint8_t>(1U << b));
+    }
+  }
+  if (valid_buses == 0U || (candidate_hip_mask & 0x0FU) == 0U) {
+    return 0U;
+  }
 
   for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
     drivers::MitFeedback fb{};
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t seen_bus = 0;
     if (ReadHipSnapshot(k, fb, ms, seen_bus, cnt) && seen_bus < kCanBusCount) {
-      SendStdFrame(can_[seen_bus], hip_ids_[k], zero_payload);
-    } else if (broadcast_unknown_buses) {
-      for (std::size_t b = 0; b < kCanBusCount; ++b) {
-        SendStdFrame(can_[b], hip_ids_[k], zero_payload);
+      hip_bus_known[k] = true;
+      hip_known_bus[k] = seen_bus;
+    } else if (hip_slots_[k].bus_known.load(std::memory_order_acquire)) {
+      const std::uint8_t kb = hip_slots_[k].known_bus.load(std::memory_order_relaxed);
+      if (kb < kCanBusCount) {
+        hip_bus_known[k] = true;
+        hip_known_bus[k] = kb;
       }
-    } else {
-      SendStdFrame(can_[fallback_bus], hip_ids_[k], zero_payload);
     }
   }
+
+  std::array<std::uint8_t, control::kRlNumHips> bus_masks{};
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if ((candidate_hip_mask & static_cast<std::uint8_t>(1U << k)) == 0U) {
+      continue;
+    }
+    const std::uint8_t raw = drivers::ResolveHipPingBusMask(
+        k, hip_bus_known, hip_known_bus, bus_rx_seen, broadcast_unknown_buses);
+    bus_masks[k] = static_cast<std::uint8_t>(raw & valid_buses);
+  }
+
+  const std::uint8_t picked = hip_tx_scheduler_.PickForTick(bus_masks);
+  if (picked == 0U) {
+    return 0U;
+  }
+
+  const drivers::MitCommand zero_cmd{};
+  const drivers::CanPayload zero_payload = drivers::EncodeCommand(zero_cmd, hip_range_);
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if ((picked & static_cast<std::uint8_t>(1U << k)) == 0U) {
+      continue;
+    }
+    for (std::size_t b = 0; b < kCanBusCount; ++b) {
+      if ((bus_masks[k] & static_cast<std::uint8_t>(1U << b)) != 0U) {
+        SendStdFrame(can_[b], hip_ids_[k], zero_payload);
+      }
+    }
+  }
+  return picked;
 }
 
-void ChassisBalanceApp::SendEnableAllHips() {
+std::uint8_t ChassisBalanceApp::PickScheduledHipMask(
+    std::uint8_t candidate_mask,
+    std::array<std::size_t, control::kRlNumHips>& buses_out) {
   const std::size_t fallback_bus = DefaultHipBus();
+  std::array<std::uint8_t, control::kRlNumHips> bus_masks{};
   for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if ((candidate_mask & static_cast<std::uint8_t>(1U << k)) == 0U) {
+      continue;
+    }
     drivers::MitFeedback fb{};
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t b = 0;
-    const std::size_t bus =
-        (ReadHipSnapshot(k, fb, ms, b, cnt) && b < kCanBusCount) ? b : fallback_bus;
-    SendStdFrame(can_[bus], hip_ids_[k], drivers::kEnableFrame);
+    const bool seen_ok = ReadHipSnapshot(k, fb, ms, b, cnt);
+    const std::size_t bus = ResolveHipBus(hip_slots_[k], seen_ok, b, fallback_bus);
+    buses_out[k] = bus;
+    if (bus < kCanBusCount && can_[bus] != nullptr) {
+      bus_masks[k] = static_cast<std::uint8_t>(1U << bus);
+    }
   }
-  motors_hw_enabled_ = true;
+  return hip_tx_scheduler_.PickForTick(bus_masks);
 }
 
-void ChassisBalanceApp::SendZeroWheelCurrents() {
+bool ChassisBalanceApp::StepPacedEnable() {
+  if ((enable_hip_mask_ & 0x0FU) == 0U) {
+    return false;
+  }
+  std::array<std::size_t, control::kRlNumHips> target_bus{};
+  const std::uint8_t picked = PickScheduledHipMask(enable_hip_mask_, target_bus);
+  if (picked == 0U) {
+    enable_hip_mask_ = 0U;
+    return false;
+  }
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if ((picked & static_cast<std::uint8_t>(1U << k)) != 0U) {
+      SendStdFrame(can_[target_bus[k]], hip_ids_[k], drivers::kEnableFrame);
+    }
+  }
+  enable_hip_mask_ =
+      static_cast<std::uint8_t>(enable_hip_mask_ & static_cast<std::uint8_t>(~picked));
+  return true;
+}
+
+void ChassisBalanceApp::SendZeroWheelCurrents(bool send_fallback_if_unseen) {
   const drivers::CanPayload zero_dji = drivers::EncodeDjiCurrentFrame({0, 0, 0, 0});
   std::array<bool, kCanBusCount> sent{false, false, false};
   bool any = false;
@@ -441,33 +572,60 @@ void ChassisBalanceApp::SendZeroWheelCurrents() {
       any = true;
     }
   }
-  if (!any) {
+  if (!any && send_fallback_if_unseen) {
     SendStdFrame(can_[DefaultWheelBus()], drivers::kDjiGroup1TxId, zero_dji);
   }
 }
 
-void ChassisBalanceApp::SendDisableAllMotors() {
-  SendZeroWheelCurrents();
-  const drivers::MitCommand zero_cmd{};
-  const drivers::CanPayload zero_mit = drivers::EncodeCommand(zero_cmd, hip_range_);
-  const std::size_t fallback_bus = DefaultHipBus();
-  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
-    drivers::MitFeedback fb{};
-    std::uint32_t ms = 0, cnt = 0;
-    std::uint8_t b = 0;
-    const std::size_t bus =
-        (ReadHipSnapshot(k, fb, ms, b, cnt) && b < kCanBusCount) ? b : fallback_bus;
-    SendStdFrame(can_[bus], hip_ids_[k], zero_mit);
-    SendStdFrame(can_[bus], hip_ids_[k], drivers::kDisableFrame);
-  }
+void ChassisBalanceApp::StartPacedDisable() {
+  warmup_ticks_remaining_ = 0U;
+  enable_hip_mask_ = 0U;
+  disable_passes_left_ = 2U;
+  disable_hip_mask_ = 0x0FU;
   motors_hw_enabled_ = false;
+  pending_ping_mask_ = 0U;
+  pending_ping_broadcast_ = false;
+  SendZeroWheelCurrents();
+}
+
+bool ChassisBalanceApp::StepPacedDisable() {
+  if (disable_passes_left_ == 0U) {
+    return false;
+  }
+  SendZeroWheelCurrents();
+
+  std::array<std::size_t, control::kRlNumHips> target_bus{};
+  const std::uint8_t picked = PickScheduledHipMask(disable_hip_mask_, target_bus);
+  if (picked == 0U) {
+    disable_passes_left_ = 0U;
+    disable_hip_mask_ = 0U;
+    return true;
+  }
+
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if ((picked & static_cast<std::uint8_t>(1U << k)) != 0U) {
+      SendStdFrame(can_[target_bus[k]], hip_ids_[k], drivers::kDisableFrame);
+    }
+  }
+  disable_hip_mask_ =
+      static_cast<std::uint8_t>(disable_hip_mask_ & static_cast<std::uint8_t>(~picked));
+  if ((disable_hip_mask_ & 0x0FU) == 0U) {
+    --disable_passes_left_;
+    if (disable_passes_left_ > 0U) {
+      disable_hip_mask_ = 0x0FU;
+    }
+  }
+  return true;
 }
 
 void ChassisBalanceApp::SendActiveControl(const control::RlChassisOutput& out) {
-  const std::size_t fallback_hip_bus = DefaultHipBus();
-
-  // 1) 4 路小米铁蛋关节电机 MIT 标准帧
+  // 1) 4 路小米铁蛋关节电机 MIT 标准帧（按物理总线节拍互斥调度，单总线 125 Hz/路，双总线 250 Hz/路）
+  std::array<std::size_t, control::kRlNumHips> hip_buses{};
+  const std::uint8_t picked_hips = PickScheduledHipMask(0x0FU, hip_buses);
   for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if ((picked_hips & static_cast<std::uint8_t>(1U << k)) == 0U) {
+      continue;
+    }
     drivers::MitCommand cmd{};
     const float sgn = hip_signs_[k] >= 0.0f ? 1.0f : -1.0f;
     if (mit_exec_mode_ == MitExecMode::kImpedance) {
@@ -484,13 +642,7 @@ void ChassisBalanceApp::SendActiveControl(const control::RlChassisOutput& out) {
       cmd.torque = sgn * out.tau_hip[k];
     }
     const drivers::CanPayload payload = drivers::EncodeCommand(cmd, hip_range_);
-
-    drivers::MitFeedback fb{};
-    std::uint32_t ms = 0, cnt = 0;
-    std::uint8_t b = 0;
-    const std::size_t bus =
-        (ReadHipSnapshot(k, fb, ms, b, cnt) && b < kCanBusCount) ? b : fallback_hip_bus;
-    SendStdFrame(can_[bus], hip_ids_[k], payload);
+    SendStdFrame(can_[hip_buses[k]], hip_ids_[k], payload);
   }
 
   // 2) 2 路 DJI M3508 驱动轮 0x200 标准帧（兼容同总线或跨总线）
@@ -550,6 +702,7 @@ void ChassisBalanceApp::TaskLoop() {
           InitBmi088Hardware();
           ReleaseSpi2(false);
         }
+        last_wake = xTaskGetTickCount();
       }
       if (imu_recal_req_.exchange(false, std::memory_order_acq_rel)) {
         bool cal_ok = false;
@@ -633,16 +786,26 @@ void ChassisBalanceApp::TaskLoop() {
 
     // 3) 汇总遥控 / 台架定时运行指令
     control::RlChassisCommand user_cmd{};
-    const bool is_armed = armed_.load(std::memory_order_acquire);
 
     if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(1)) == pdTRUE) {
+      const std::uint32_t bseq = ping_bcast_seq_.load(std::memory_order_acquire);
+      const std::uint32_t pseq = ping_req_seq_.load(std::memory_order_acquire);
+      if (bseq != last_ping_bcast_seq_) {
+        last_ping_bcast_seq_ = bseq;
+        pending_ping_mask_ = 0x0FU;
+        pending_ping_broadcast_ = true;
+      }
+      if (pseq != last_ping_req_seq_) {
+        last_ping_req_seq_ = pseq;
+        pending_ping_mask_ = 0x0FU;
+      }
       if (disarm_cleanup_req_.exchange(false, std::memory_order_acq_rel)) {
         bench_override_active_ = false;
-        warmup_ticks_remaining_ = 0;
         controller_.Reset();
-        SendDisableAllMotors();
+        StartPacedDisable();
       }
 
+      const bool is_armed = armed_.load(std::memory_order_acquire);
       if (is_armed) {
         if (bench_override_active_) {
           if (static_cast<std::int32_t>(bench_end_ms_ - now_ms) > 0) {
@@ -664,37 +827,89 @@ void ChassisBalanceApp::TaskLoop() {
         }
       }
 
+      const auto step_pending_ping = [&]() {
+        const std::uint8_t sent = StepPacedHipPing(pending_ping_mask_, pending_ping_broadcast_);
+        if (sent == 0U) {
+          pending_ping_mask_ = 0U;
+          pending_ping_broadcast_ = false;
+        } else {
+          pending_ping_mask_ =
+              static_cast<std::uint8_t>(pending_ping_mask_ & static_cast<std::uint8_t>(~sent));
+          if (pending_ping_mask_ == 0U) {
+            pending_ping_broadcast_ = false;
+          }
+        }
+      };
+
       control::RlChassisOutput ctrl_out{};
-      if (!is_armed) {
-        // 被动模式：绝不发送任何 CAN 帧，避免干扰 chassistest / mi / wheels 等命令
+      if (disable_passes_left_ > 0U) {
+        // 最高优先级：分拍完成全部失能帧发送，期间保持算法零力矩并维持故障锁存语义
+        StepPacedDisable();
+        if (is_armed && controller_.Mode() == control::RlMode::kFault) {
+          ctrl_out = controller_.Step(state, user_cmd, nullptr, nullptr);
+        } else {
+          control::RlChassisCommand dis_cmd{};
+          ctrl_out = controller_.Step(state, dis_cmd, nullptr, nullptr);
+        }
+      } else if (!is_armed) {
+        // Idle diagnostics only consume received feedback. Explicit calibration
+        // and run commands may still request their own bounded preparation.
+        if (pending_ping_mask_ != 0U) step_pending_ping();
         control::RlChassisCommand dis_cmd{};
         ctrl_out = controller_.Step(state, dis_cmd, nullptr, nullptr);
-        warmup_ticks_remaining_ = 0;
+        warmup_ticks_remaining_ = 0U;
+        enable_hip_mask_ = 0U;
       } else if (!user_cmd.enabled) {
-        // 已解锁但未按使能死区键：若刚从使能退出则发一次失能，并以 50 Hz 零增益轮询保持关节位置新鲜
+        // 已解锁但未按使能死区键：若刚从使能退出则启动分拍失能，并以分拍零增益轮询保持关节位置新鲜
         if (motors_hw_enabled_) {
-          SendDisableAllMotors();
+          StartPacedDisable();
+          StepPacedDisable();
+        } else if (pending_ping_mask_ != 0U) {
+          step_pending_ping();
+        } else {
+          if ((idle_ping_div_ % kStandbyHipPingDivider) == 0U) {
+            StepPacedHipPing(0x0FU, false);
+          }
+          if ((idle_ping_div_ % kStandbyWheelZeroDivider) == 0U) {
+            SendZeroWheelCurrents();
+          }
+          ++idle_ping_div_;
         }
-        warmup_ticks_remaining_ = 0;
+        warmup_ticks_remaining_ = 0U;
+        enable_hip_mask_ = 0U;
         ctrl_out = controller_.Step(state, user_cmd, nullptr, nullptr);
-        ++idle_ping_div_;
-        if (idle_ping_div_ >= 10U) {
-          idle_ping_div_ = 0;
-          SendZeroGainHipPing(false);
-          SendZeroWheelCurrents();
+      } else if (controller_.Mode() == control::RlMode::kFault) {
+        // 故障锁存态：必须等使能键松开（user_cmd.enabled == false）才能清故障，严禁按住 L1 自动重发 0xFC
+        if (motors_hw_enabled_) {
+          StartPacedDisable();
+          StepPacedDisable();
         }
+        warmup_ticks_remaining_ = 0U;
+        enable_hip_mask_ = 0U;
+        ctrl_out = controller_.Step(state, user_cmd, nullptr, nullptr);
       } else {
-        // 使能键按住：先完成 30 ms 非阻塞小米电机 0xFC 使能与反馈预热，再切入 500 Hz RL 闭环
+        // 使能键按住：先检查上电前置安全条件，通过后再启动分拍 0xFC 使能与 32 ms 反馈预热
         if (!motors_hw_enabled_) {
-          SendEnableAllHips();
-          SendZeroWheelCurrents();
-          warmup_ticks_remaining_ = kHipEnableWarmupTicks;
+          const bool safe_to_enable =
+              state.imu_online && state.hips_online && state.wheels_online &&
+              (state.up_in_body[2] >= controller_.Params().start_min_up_z);
+          if (safe_to_enable) {
+            motors_hw_enabled_ = true;
+            enable_hip_mask_ = 0x0FU;
+            warmup_ticks_remaining_ = kHipEnableWarmupTicks;
+            pending_ping_mask_ = 0U;
+            pending_ping_broadcast_ = false;
+          }
         }
 
         if (warmup_ticks_remaining_ > 0U) {
           --warmup_ticks_remaining_;
-          SendZeroGainHipPing(false);
           SendZeroWheelCurrents();
+          if (enable_hip_mask_ != 0U) {
+            StepPacedEnable();
+          } else {
+            StepPacedHipPing(0x0FU, false);
+          }
           control::RlChassisCommand hold_dis{};
           ctrl_out = controller_.Step(state, hold_dis, nullptr, nullptr);
         } else {
@@ -704,7 +919,8 @@ void ChassisBalanceApp::TaskLoop() {
               controller_.Step(state, user_cmd, &RlPolicyRunner::InferCallback, &binding);
           if (ctrl_out.mode == control::RlMode::kFault ||
               ctrl_out.mode == control::RlMode::kDisabled) {
-            SendDisableAllMotors();
+            StartPacedDisable();
+            StepPacedDisable();
             if (bench_override_active_ && ctrl_out.mode == control::RlMode::kFault) {
               bench_override_active_ = false;
               armed_.store(false, std::memory_order_release);
@@ -752,9 +968,9 @@ void ChassisBalanceApp::DisarmAndStop() {
   disarm_cleanup_req_.store(true, std::memory_order_release);
   if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(30)) == pdTRUE) {
     bench_override_active_ = false;
-    warmup_ticks_remaining_ = 0;
     controller_.Reset();
-    SendDisableAllMotors();
+    StartPacedDisable();
+    disarm_cleanup_req_.store(false, std::memory_order_release);
     xSemaphoreGive(ctrl_mutex_);
   }
 }
@@ -779,7 +995,7 @@ std::array<std::uint8_t, sizeof(ds5_telemetry_frame_t)> ChassisBalanceApp::Build
   drivers::ImuAxisMap axis_map{};
   PolicyStats ps{};
 
-  if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
     t = telemetry_;
     model_kind = controller_.Params().model_kind;
     mit_mode = mit_exec_mode_;
@@ -789,15 +1005,6 @@ std::array<std::uint8_t, sizeof(ds5_telemetry_frame_t)> ChassisBalanceApp::Build
     axis_map = imu_axis_map_;
     ps = policy_runner_.Stats(model_kind);
     xSemaphoreGive(ctrl_mutex_);
-  } else {
-    t = telemetry_;
-    model_kind = controller_.Params().model_kind;
-    mit_mode = mit_exec_mode_;
-    torque_scale = controller_.TorqueScale();
-    w_esc = wheel_esc_ids_;
-    w_sgn = wheel_signs_;
-    axis_map = imu_axis_map_;
-    ps = policy_runner_.Stats(model_kind);
   }
 
   ds5_telemetry_frame_t tlm{};
@@ -949,6 +1156,41 @@ bool ChassisBalanceApp::PollAsyncAck(
     return true;
   }
 
+  if (pending_timed_run_ &&
+      static_cast<std::int32_t>(now_ms - pending_timed_run_deadline_ms_) >= 0) {
+    pending_timed_run_ = false;
+    if (armed_.load(std::memory_order_acquire)) {
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_timed_run_seq_, DS5_ACT_TIMED_RUN,
+                                                DS5_ACK_ERR_ARMED);
+      return true;
+    }
+    if (!imu_state_.online) {
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_timed_run_seq_, DS5_ACT_TIMED_RUN,
+                                                DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0}, 0x100U);
+      return true;
+    }
+    const std::uint32_t online_mask = CollectOnlineMotorMask(now_ms);
+    const std::uint32_t missing_mask = (~online_mask) & 0x3FU;
+    if (missing_mask != 0U) {
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_timed_run_seq_, DS5_ACT_TIMED_RUN,
+                                                DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0},
+                                                missing_mask);
+      return true;
+    }
+    if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+      controller_.Reset();
+      bench_cmd_ = pending_timed_run_cmd_;
+      bench_end_ms_ = now_ms + static_cast<std::uint32_t>(pending_timed_run_dur_ms_);
+      bench_override_active_ = true;
+      armed_.store(true, std::memory_order_release);
+      xSemaphoreGive(ctrl_mutex_);
+    }
+    ack_out = ds5_remote::Receiver::EncodeAck(
+        pending_timed_run_seq_, DS5_ACT_TIMED_RUN, DS5_ACK_OK,
+        {static_cast<std::int16_t>(pending_timed_run_dur_ms_), 0, 0, 0});
+    return true;
+  }
+
   return false;
 }
 
@@ -966,32 +1208,23 @@ bool ChassisBalanceApp::HandleAppCommand(
   switch (cmd.cmd_id) {
     case DS5_ACT_EMERGENCY_STOP: {
       pending_hip_zero_capture_ = false;
+      pending_timed_run_ = false;
       DisarmAndStop();
       ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK);
       return true;
     }
 
     case DS5_ACT_PING_SENSORS: {
-      // Keep the legacy command as a read-only snapshot of received feedback.
-      std::uint32_t mask = 0U;
-      for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
-        drivers::MitFeedback fb{};
-        std::uint32_t ms = 0, cnt = 0;
-        std::uint8_t bus = 0;
-        if (ReadHipSnapshot(k, fb, ms, bus, cnt) && (now_ms - ms) <= kMotorTimeoutMs) {
-          mask |= (1U << k);
-        }
-      }
-      for (std::size_t w = 0; w < control::kRlNumWheels; ++w) {
-        drivers::DjiFeedback fb{};
-        std::uint32_t ms = 0, cnt = 0;
-        std::uint8_t bus = 0;
-        if (ReadWheelSnapshot(w, fb, ms, bus, cnt) && (now_ms - ms) <= kMotorTimeoutMs) {
-          mask |= (1U << (4U + w));
-        }
+      // Legacy clients may still request 0x02. Return only existing feedback;
+      // never schedule CAN frames or start a health-check window.
+      const std::uint32_t mask = CollectOnlineMotorMask(now_ms);
+      std::array<float, control::kRlNumHips> offs = hip_zero_offsets_;
+      if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(5)) == pdTRUE) {
+        offs = hip_zero_offsets_;
+        xSemaphoreGive(ctrl_mutex_);
       }
       ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK,
-                                                encode_offsets_mrad(hip_zero_offsets_), mask);
+                                                encode_offsets_mrad(offs), mask);
       return true;
     }
 
@@ -1043,9 +1276,9 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
-      SendZeroGainHipPing(true);
+      RequestHipPing(true);
       pending_hip_zero_seq_ = cmd.seq;
-      pending_hip_zero_deadline_ms_ = now_ms + 18U;
+      pending_hip_zero_deadline_ms_ = now_ms + kPacedPingAckWaitMs;
       pending_hip_zero_capture_ = true;
       return false;
     }
@@ -1065,7 +1298,7 @@ bool ChassisBalanceApp::HandleAppCommand(
         hip_zero_offsets_ = target_offs;
         xSemaphoreGive(ctrl_mutex_);
       }
-      SendZeroGainHipPing(true);
+      RequestHipPing(true);
       ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK,
                                                 encode_offsets_mrad(target_offs));
       return true;
@@ -1089,7 +1322,7 @@ bool ChassisBalanceApp::HandleAppCommand(
         hip_zero_offsets_ = custom;
         xSemaphoreGive(ctrl_mutex_);
       }
-      SendZeroGainHipPing(true);
+      RequestHipPing(true);
       ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK,
                                                 encode_offsets_mrad(custom));
       return true;
@@ -1199,7 +1432,7 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_SENSOR_OFFLINE);
         return true;
       }
-      SendZeroGainHipPing(true);
+      RequestHipPing(true);
       if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
         bench_override_active_ = false;
         controller_.Reset();
@@ -1229,39 +1462,13 @@ bool ChassisBalanceApp::HandleAppCommand(
                                                   {0, 0, 0, 0}, 0x100U);
         return true;
       }
-      std::uint32_t missing_mask = 0U;
-      for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
-        drivers::MitFeedback fb{};
-        std::uint32_t ms = 0, cnt = 0;
-        std::uint8_t bus = 0;
-        if (!ReadHipSnapshot(k, fb, ms, bus, cnt) || (now_ms - ms) > kMotorTimeoutMs) {
-          missing_mask |= (1U << k);
-        }
-      }
-      for (std::size_t w = 0; w < control::kRlNumWheels; ++w) {
-        drivers::DjiFeedback fb{};
-        std::uint32_t ms = 0, cnt = 0;
-        std::uint8_t bus = 0;
-        if (!ReadWheelSnapshot(w, fb, ms, bus, cnt) || (now_ms - ms) > kMotorTimeoutMs) {
-          missing_mask |= (1U << (4U + w));
-        }
-      }
-      if (missing_mask != 0U) {
-        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_SENSOR_OFFLINE,
-                                                  {0, 0, 0, 0}, missing_mask);
-        return true;
-      }
-      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-        controller_.Reset();
-        bench_cmd_ = control::RlChassisCommand{vx, wz, dz, true};
-        bench_end_ms_ = now_ms + static_cast<std::uint32_t>(dur_ms);
-        bench_override_active_ = true;
-        armed_.store(true, std::memory_order_release);
-        xSemaphoreGive(ctrl_mutex_);
-      }
-      ack_out = ds5_remote::Receiver::EncodeAck(
-          cmd.seq, cmd.cmd_id, DS5_ACK_OK, {static_cast<std::int16_t>(dur_ms), 0, 0, 0});
-      return true;
+      RequestHipPing(true);
+      pending_timed_run_seq_ = cmd.seq;
+      pending_timed_run_deadline_ms_ = now_ms + kPacedPingAckWaitMs;
+      pending_timed_run_dur_ms_ = dur_ms;
+      pending_timed_run_cmd_ = control::RlChassisCommand{vx, wz, dz, true};
+      pending_timed_run_ = true;
+      return false;
     }
 
     case DS5_ACT_RUN_BENCHMARK: {
@@ -1303,8 +1510,13 @@ bool ChassisBalanceApp::HandleAppCommand(
 Ds5FeedbackHint ChassisBalanceApp::GetDs5FeedbackHint(
     const ds5_remote::RemoteState& ds5_state) const {
   Ds5FeedbackHint h{};
-  const auto mode = telemetry_.out.mode;
-  const auto fault = telemetry_.out.fault;
+  control::RlMode mode = control::RlMode::kDisabled;
+  control::RlFault fault = control::RlFault::kNone;
+  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(2)) == pdTRUE) {
+    mode = telemetry_.out.mode;
+    fault = telemetry_.out.fault;
+    xSemaphoreGive(ctrl_mutex_);
+  }
   h.fault_code = static_cast<std::uint8_t>(fault);
 
   if (mode == control::RlMode::kFault) {
@@ -1476,7 +1688,7 @@ int ChassisBalanceApp::CmdDiag(int argc, char** argv) {
   if (secs < 1) secs = 1;
   if (secs > 30) secs = 30;
 
-  STDIO::Printf<"开始只读传感器与极性诊断 %ds（使用已接收反馈，不发 CAN 指令）：\r\n">(secs);
+  STDIO::Printf<"开始只读传感器与极性诊断 %ds（仅读取已收到的反馈，不发 CAN 指令）：\r\n">(secs);
   STDIO::Printf<"  核对准则：水平直立 up_z≈+1.00；车头低头 pitch>0 且 up_x<0；左轮/右轮手推向前 dq_L>0, dq_R>0\r\n">();
 
   const std::uint32_t t0 = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
@@ -1496,7 +1708,7 @@ int ChassisBalanceApp::CmdDiag(int argc, char** argv) {
     FmtFixed(wr, sizeof(wr), t.state.dq_wheel[1], 2);
     STDIO::Printf<"  R=%s P=%sdeg upX=%s upZ=%s | qHip=[%s,%s,%s,%s] | dqW=[%s,%s]\r\n">(
         r_s, p_s, ux_s, uz_s, q0, q1, q2, q3, wl, wr);
-    LibXR::Thread::Sleep(100);
+    LibXR::Thread::Sleep(80);
   }
   return 0;
 }
@@ -1562,8 +1774,8 @@ int ChassisBalanceApp::CmdZero(int argc, char** argv) {
     return 0;
   }
   if (sub == "nom") {
-    SendZeroGainHipPing(true);
-    LibXR::Thread::Sleep(15);
+    RequestHipPing(true);
+    LibXR::Thread::Sleep(kPacedPingAckWaitMs);
     const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
     std::array<float, control::kRlNumHips> new_offsets{};
     const auto nom = controller_.Params().nom_hips;
@@ -1621,8 +1833,13 @@ int ChassisBalanceApp::CmdScale(int argc, char** argv) {
 int ChassisBalanceApp::CmdMitMode(int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 3) {
+    MitExecMode cur = MitExecMode::kImpedance;
+    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+      cur = mit_exec_mode_;
+      xSemaphoreGive(ctrl_mutex_);
+    }
     STDIO::Printf<"当前 MIT 模式: %s (用法: rl mit <imp|tau>)\r\n">(
-        mit_exec_mode_ == MitExecMode::kImpedance ? "imp" : "tau");
+        cur == MitExecMode::kImpedance ? "imp" : "tau");
     return 0;
   }
   if (armed_.load(std::memory_order_acquire)) {
@@ -1630,12 +1847,20 @@ int ChassisBalanceApp::CmdMitMode(int argc, char** argv) {
     return 1;
   }
   const std::string_view m(argv[2]);
+  MitExecMode target = MitExecMode::kImpedance;
   if (m == "imp") {
-    mit_exec_mode_ = MitExecMode::kImpedance;
+    target = MitExecMode::kImpedance;
   } else if (m == "tau") {
-    mit_exec_mode_ = MitExecMode::kPureTorque;
+    target = MitExecMode::kPureTorque;
   } else {
     STDIO::Printf<"用法: rl mit <imp|tau>\r\n">();
+    return 1;
+  }
+  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    mit_exec_mode_ = target;
+    xSemaphoreGive(ctrl_mutex_);
+  } else {
+    STDIO::Printf<"系统忙，切换 MIT 模式失败\r\n">();
     return 1;
   }
   STDIO::Printf<"已切换 MIT 模式为 %s\r\n">(argv[2]);
@@ -1708,6 +1933,10 @@ int ChassisBalanceApp::CmdImuMap(int argc, char** argv) {
 
 int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
   using LibXR::STDIO;
+  if (armed_.load(std::memory_order_acquire)) {
+    STDIO::Printf<"拒绝启动: 当前已处于解锁运行态，请先执行 rl stop\r\n">();
+    return 1;
+  }
   if (argc < 3) {
     STDIO::Printf<"用法: rl run <秒 1..30> [vx m/s] [wz rad/s] [dz m]\r\n">();
     return 1;
@@ -1721,9 +1950,13 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
   const float wz = (argc >= 5) ? static_cast<float>(std::atof(argv[4])) : 0.0f;
   const float dz = (argc >= 6) ? static_cast<float>(std::atof(argv[5])) : 0.0f;
 
-  // 启动前先用零增益查询确认 4 路关节与双轮、IMU 全部在线
-  SendZeroGainHipPing(true);
-  LibXR::Thread::Sleep(15);
+  // 启动前先用分拍零增益查询确认 IMU、4 路关节与双轮全部在线
+  RequestHipPing(true);
+  LibXR::Thread::Sleep(kPacedPingAckWaitMs);
+  if (!imu_state_.online) {
+    STDIO::Printf<"拒绝启动: BMI088 IMU 离线\r\n">();
+    return 1;
+  }
   const std::uint32_t t0 = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
   for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
     drivers::MitFeedback fb{};
@@ -1744,6 +1977,17 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
     }
   }
 
+  // 清空终端输入残留，以便运行期间任意按键可立即触发 20ms 急停
+  if (STDIO::read_ != nullptr) {
+    while (STDIO::read_->Size() > 0U) {
+      std::uint8_t discard[32];
+      const std::size_t avail = STDIO::read_->Size();
+      const std::size_t n = avail < sizeof(discard) ? avail : sizeof(discard);
+      static LibXR::ReadOperation op_discard;
+      if ((*STDIO::read_)({discard, n}, op_discard, false) != LibXR::ErrorCode::OK) break;
+    }
+  }
+
   if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
     controller_.Reset();
     bench_cmd_ = control::RlChassisCommand{vx, wz, dz, true};
@@ -1753,12 +1997,33 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
     xSemaphoreGive(ctrl_mutex_);
   }
 
-  STDIO::Printf<"RL 定时平衡运行启动 (%ds, 模型=%s)...\r\n">(
+  STDIO::Printf<"RL 定时平衡运行启动 (%ds, 模型=%s, 任意键立即急停)...\r\n">(
       secs, control::RlModelKindName(controller_.Params().model_kind));
 
   int rc = 0;
+  int sub_ticks = 0;
   while (armed_.load(std::memory_order_acquire)) {
-    LibXR::Thread::Sleep(200);
+    LibXR::Thread::Sleep(20);
+    if (STDIO::read_ != nullptr && STDIO::read_->Size() > 0U) {
+      while (STDIO::read_->Size() > 0U) {
+        std::uint8_t discard[32];
+        const std::size_t avail = STDIO::read_->Size();
+        const std::size_t n = avail < sizeof(discard) ? avail : sizeof(discard);
+        static LibXR::ReadOperation op_abort;
+        if ((*STDIO::read_)({discard, n}, op_abort, false) != LibXR::ErrorCode::OK) break;
+      }
+      DisarmAndStop();
+      STDIO::Printf<"检测到终端按键输入，已立即急停！\r\n">();
+      rc = 1;
+      break;
+    }
+
+    ++sub_ticks;
+    if (sub_ticks < 10 && armed_.load(std::memory_order_acquire)) {
+      continue;
+    }
+    sub_ticks = 0;
+
     const TelemetrySnapshot t = CopyTelemetry();
     char p_s[12], r_s[12], wl[12], wr[12], tl[12], tr[12];
     FmtFixed(r_s, sizeof(r_s), t.imu.rpy.roll * kRadToDeg, 1);
@@ -1799,8 +2064,16 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
     return 0;
   }
   if (sub == "arm") {
-    app->SendZeroGainHipPing(true);
-    LibXR::Thread::Sleep(15);
+    if (app->armed_.load(std::memory_order_acquire)) {
+      STDIO::Printf<"当前已处于解锁态，如需重解锁请先执行 rl stop\r\n">();
+      return 1;
+    }
+    if (!app->imu_state_.online) {
+      STDIO::Printf<"拒绝解锁: BMI088 IMU 离线\r\n">();
+      return 1;
+    }
+    app->RequestHipPing(true);
+    LibXR::Thread::Sleep(kPacedPingAckWaitMs);
     if (xSemaphoreTake(app->ctrl_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
       app->bench_override_active_ = false;
       app->controller_.Reset();
@@ -1811,7 +2084,6 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
     return 0;
   }
   if (sub == "ping") {
-    // Retain the old CLI name as an alias for passive status.
     app->PrintStatus();
     return 0;
   }

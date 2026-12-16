@@ -812,6 +812,9 @@ int MiCommand(Send0Context* ctx, int argc, char** argv) {
       }
       drivers::CanPayload d;
       for (int k = 0; k < 8; ++k) d[k] = r.data[k];
+      if (drivers::IsXiaomiHeartbeatFrame(d)) {
+        continue;
+      }
       drivers::MitFeedback a, b;
       drivers::DecodeFeedback(d, kRangeA, a);
       drivers::DecodeFeedback(d, kRangeB, b);
@@ -903,6 +906,9 @@ int MiHome(Send0Context* ctx, int argc, char** argv) {
       drivers::CanFrameRecord r;
       if (!g_can_monitor.Snapshot(bus, i, r) || r.extended || r.id != 0x006) continue;
       if ((r.data[0] & 0x0F) != mo.id || r.count == mo.last_count) continue;
+      drivers::CanPayload raw_d{};
+      for (int b = 0; b < 8; ++b) raw_d[b] = r.data[b];
+      if (drivers::IsXiaomiHeartbeatFrame(raw_d)) continue;
       mo.last_count = r.count;
       mo.fb = (r.data[1] << 8) | r.data[2];
       mo.tq_raw = ((r.data[4] & 0x0F) << 8) | r.data[5];
@@ -1094,6 +1100,9 @@ int ChassisTestCommand(Send0Context* ctx, int argc, char** argv) {
       drivers::CanFrameRecord r;
       if (!g_can_monitor.Snapshot(bus, i, r) || r.extended || r.id != 0x006) continue;
       if ((r.data[0] & 0x0F) != mo.id || r.count == mo.last_count) continue;
+      drivers::CanPayload raw_d{};
+      for (int b = 0; b < 8; ++b) raw_d[b] = r.data[b];
+      if (drivers::IsXiaomiHeartbeatFrame(raw_d)) continue;
       mo.last_count = r.count;
       mo.fb = (r.data[1] << 8) | r.data[2];
       mo.tq_raw = ((r.data[4] & 0x0F) << 8) | r.data[5];
@@ -1405,54 +1414,57 @@ int SelfTestCommand(SelfTestContext* ctx, int /*argc*/, char** /*argv*/) {
       static_cast<unsigned>(xPortGetFreeHeapSize()));
 
   // 2) 板载 BMI088 (SPI2, ACC_CS=PC0, GYRO_CS=PC3)
-  const bool spi2_locked = g_chassis_balance.AcquireSpi2(100);
-  auto spi_xfer = [](GPIO_TypeDef* port, uint16_t pin, const uint8_t* tx, uint8_t* rx, uint16_t n) {
-    HAL_GPIO_WritePin(port, pin, GPIO_PIN_RESET);
-    const HAL_StatusTypeDef st = HAL_SPI_TransmitReceive(&hspi2, const_cast<uint8_t*>(tx), rx, n, 50);
-    HAL_GPIO_WritePin(port, pin, GPIO_PIN_SET);
-    return st == HAL_OK;
-  };
-  HAL_GPIO_WritePin(ACC_CS_GPIO_Port, ACC_CS_Pin, GPIO_PIN_SET);
-  HAL_GPIO_WritePin(GYRO_CS_GPIO_Port, GYRO_CS_Pin, GPIO_PIN_SET);
-  LibXR::Thread::Sleep(2);
+  if (g_chassis_balance.IsArmed()) {
+    STDIO::Printf<"BMI088 : 已跳过 (RL 处于解锁态，请先 rl stop)\r\n">();
+  } else if (g_chassis_balance.AcquireSpi2(100)) {
+    auto spi_xfer = [](GPIO_TypeDef* port, uint16_t pin, const uint8_t* tx, uint8_t* rx, uint16_t n) {
+      HAL_GPIO_WritePin(port, pin, GPIO_PIN_RESET);
+      const HAL_StatusTypeDef st = HAL_SPI_TransmitReceive(&hspi2, const_cast<uint8_t*>(tx), rx, n, 50);
+      HAL_GPIO_WritePin(port, pin, GPIO_PIN_SET);
+      return st == HAL_OK;
+    };
+    HAL_GPIO_WritePin(ACC_CS_GPIO_Port, ACC_CS_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(GYRO_CS_GPIO_Port, GYRO_CS_Pin, GPIO_PIN_SET);
+    LibXR::Thread::Sleep(2);
 
-  // ACC 上电后需一次上升沿/dummy 读切换到 SPI 模式
-  uint8_t tx3[3] = {0x80 | 0x00, 0x00, 0x00}, rx3[3] = {0, 0, 0};
-  spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, tx3, rx3, 3);
-  LibXR::Thread::Sleep(2);
-  bool acc_ok = spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, tx3, rx3, 3);
-  const uint8_t acc_id = rx3[2];
+    // ACC 上电后需一次上升沿/dummy 读切换到 SPI 模式
+    uint8_t tx3[3] = {0x80 | 0x00, 0x00, 0x00}, rx3[3] = {0, 0, 0};
+    spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, tx3, rx3, 3);
+    LibXR::Thread::Sleep(2);
+    bool acc_ok = spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, tx3, rx3, 3);
+    const uint8_t acc_id = rx3[2];
 
-  // 打开 ACC 电源 (PWR_CONF=0x7C -> 0x00, PWR_CTRL=0x7D -> 0x04)
-  uint8_t w_conf[2] = {0x7C, 0x00}, r2[2] = {0, 0};
-  uint8_t w_ctrl[2] = {0x7D, 0x04};
-  spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, w_conf, r2, 2);
-  LibXR::Thread::Sleep(5);
-  spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, w_ctrl, r2, 2);
-  LibXR::Thread::Sleep(50);
+    // 打开 ACC 电源 (PWR_CONF=0x7C -> 0x00, PWR_CTRL=0x7D -> 0x04)
+    uint8_t w_conf[2] = {0x7C, 0x00}, r2[2] = {0, 0};
+    uint8_t w_ctrl[2] = {0x7D, 0x04};
+    spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, w_conf, r2, 2);
+    LibXR::Thread::Sleep(5);
+    spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, w_ctrl, r2, 2);
+    LibXR::Thread::Sleep(50);
 
-  uint8_t acc_tx[8] = {0x80 | 0x12, 0, 0, 0, 0, 0, 0, 0}, acc_rx[8] = {0};
-  spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, acc_tx, acc_rx, 8);
-  const int16_t ax = static_cast<int16_t>((acc_rx[3] << 8) | acc_rx[2]);
-  const int16_t ay = static_cast<int16_t>((acc_rx[5] << 8) | acc_rx[4]);
-  const int16_t az = static_cast<int16_t>((acc_rx[7] << 8) | acc_rx[6]);
+    uint8_t acc_tx[8] = {0x80 | 0x12, 0, 0, 0, 0, 0, 0, 0}, acc_rx[8] = {0};
+    spi_xfer(ACC_CS_GPIO_Port, ACC_CS_Pin, acc_tx, acc_rx, 8);
+    const int16_t ax = static_cast<int16_t>((acc_rx[3] << 8) | acc_rx[2]);
+    const int16_t ay = static_cast<int16_t>((acc_rx[5] << 8) | acc_rx[4]);
+    const int16_t az = static_cast<int16_t>((acc_rx[7] << 8) | acc_rx[6]);
 
-  uint8_t g_id_tx[2] = {0x80 | 0x00, 0x00}, g_id_rx[2] = {0, 0};
-  bool gyro_ok = spi_xfer(GYRO_CS_GPIO_Port, GYRO_CS_Pin, g_id_tx, g_id_rx, 2);
-  const uint8_t gyro_id = g_id_rx[1];
-  uint8_t g_tx[7] = {0x80 | 0x02, 0, 0, 0, 0, 0, 0}, g_rx[7] = {0};
-  spi_xfer(GYRO_CS_GPIO_Port, GYRO_CS_Pin, g_tx, g_rx, 7);
-  const int16_t gx = static_cast<int16_t>((g_rx[2] << 8) | g_rx[1]);
-  const int16_t gy = static_cast<int16_t>((g_rx[4] << 8) | g_rx[3]);
-  const int16_t gz = static_cast<int16_t>((g_rx[6] << 8) | g_rx[5]);
-  if (spi2_locked) {
+    uint8_t g_id_tx[2] = {0x80 | 0x00, 0x00}, g_id_rx[2] = {0, 0};
+    bool gyro_ok = spi_xfer(GYRO_CS_GPIO_Port, GYRO_CS_Pin, g_id_tx, g_id_rx, 2);
+    const uint8_t gyro_id = g_id_rx[1];
+    uint8_t g_tx[7] = {0x80 | 0x02, 0, 0, 0, 0, 0, 0}, g_rx[7] = {0};
+    spi_xfer(GYRO_CS_GPIO_Port, GYRO_CS_Pin, g_tx, g_rx, 7);
+    const int16_t gx = static_cast<int16_t>((g_rx[2] << 8) | g_rx[1]);
+    const int16_t gy = static_cast<int16_t>((g_rx[4] << 8) | g_rx[3]);
+    const int16_t gz = static_cast<int16_t>((g_rx[6] << 8) | g_rx[5]);
     g_chassis_balance.ReleaseSpi2(true);
-  }
 
-  STDIO::Printf<"BMI088 ACC : %s ID=0x%02X(预期0x1E) raw=(%d, %d, %d)\r\n">(
-      (acc_ok && acc_id == 0x1E) ? "OK" : "FAIL", acc_id, ax, ay, az);
-  STDIO::Printf<"BMI088 GYRO: %s ID=0x%02X(预期0x0F) raw=(%d, %d, %d)\r\n">(
-      (gyro_ok && gyro_id == 0x0F) ? "OK" : "FAIL", gyro_id, gx, gy, gz);
+    STDIO::Printf<"BMI088 ACC : %s ID=0x%02X(预期0x1E) raw=(%d, %d, %d)\r\n">(
+        (acc_ok && acc_id == 0x1E) ? "OK" : "FAIL", acc_id, ax, ay, az);
+    STDIO::Printf<"BMI088 GYRO: %s ID=0x%02X(预期0x0F) raw=(%d, %d, %d)\r\n">(
+        (gyro_ok && gyro_id == 0x0F) ? "OK" : "FAIL", gyro_id, gx, gy, gz);
+  } else {
+    STDIO::Printf<"BMI088 : SPI2 忙，跳过读取\r\n">();
+  }
 
   // 3) ADC1 电压采样
   const int mv4 = static_cast<int>(ctx->adc_ch4->Read() * 1000.0f);
@@ -1605,6 +1617,13 @@ struct Ds5Context {
   std::uint8_t ov_b = 255;
   std::uint8_t ov_rw = 0;
   std::uint8_t ov_rs = 0;
+  LibXR::ReadPort* usb_rx = nullptr;
+  LibXR::WritePort* usb_tx = nullptr;
+  LibXR::WritePort* cli_rx_in = nullptr;
+  LibXR::ReadPort* cli_tx_out = nullptr;
+  std::uint8_t cli_seq = 0;
+  std::uint8_t cli_tx_buf[DS5_CLI_RX_CHUNK_BYTES]{};
+  std::uint8_t cli_tx_len = 0;
 };
 
 void Ds5PollTask(Ds5Context* ctx) {
@@ -1638,6 +1657,34 @@ void Ds5PollTask(Ds5Context* ctx) {
     }
   }
 
+  // 0.5) CLI 输入仅接受 USB CDC；Terminal/STDIO 输出同时镜像到 USB CDC 与 Pico 2 W (0x85)
+  if (ctx->cli_rx_in != nullptr) {
+    static ReadOperation op_cli_read;
+    static WriteOperation op_cli_write;
+    if (ctx->usb_rx != nullptr) {
+      while (ctx->usb_rx->Size() > 0) {
+        std::uint8_t ch[32];
+        const std::size_t n = ctx->usb_rx->Size() < sizeof(ch) ? ctx->usb_rx->Size() : sizeof(ch);
+        if ((*ctx->usb_rx)({ch, n}, op_cli_read, false) != ErrorCode::OK) break;
+        (*ctx->cli_rx_in)({ch, n}, op_cli_write, false);
+      }
+    }
+  }
+  if (ctx->cli_tx_out != nullptr && ctx->cli_tx_len == 0) {
+    const std::size_t avail = ctx->cli_tx_out->Size();
+    if (avail > 0) {
+      static ReadOperation op_cli_tx_read;
+      static WriteOperation op_usb_tx_write;
+      const std::size_t n = avail < sizeof(ctx->cli_tx_buf) ? avail : sizeof(ctx->cli_tx_buf);
+      if ((*ctx->cli_tx_out)({ctx->cli_tx_buf, n}, op_cli_tx_read, false) == ErrorCode::OK) {
+        ctx->cli_tx_len = static_cast<std::uint8_t>(n);
+        if (ctx->usb_tx != nullptr && ctx->usb_tx->Writable()) {
+          (*ctx->usb_tx)({ctx->cli_tx_buf, n}, op_usb_tx_write, false);
+        }
+      }
+    }
+  }
+
   // 1) 汇总异步校准完成 ACK 或执行下一条上行 0x02 App 指令（全程非阻塞）
   if (!ctx->has_pending_ack) {
     if (g_chassis_balance.PollAsyncAck(now, ctx->pending_ack)) {
@@ -1652,7 +1699,7 @@ void Ds5PollTask(Ds5Context* ctx) {
     }
   }
 
-  // 2) 单拍最多发送一帧，严格保证不超过 LibXR 128B .axi_ram UART DMA 发送缓冲
+  // 2) 单拍最多发送一帧，严格保证不超过 LibXR 256B .axi_ram UART DMA 发送缓冲
   static WriteOperation op_write_noblock;
   if (ctx->has_pending_ack) {
     if (ctx->uart->Write({ctx->pending_ack.data(), ctx->pending_ack.size()}, op_write_noblock,
@@ -1689,6 +1736,16 @@ void Ds5PollTask(Ds5Context* ctx) {
     const auto tlm = g_chassis_balance.BuildTelemetryFrame(ctx->tlm_seq++, st, now);
     if (ctx->uart->Write({tlm.data(), tlm.size()}, op_write_noblock, false) == ErrorCode::OK) {
       ++ctx->tx_tlm_frames;
+    }
+    return;
+  }
+
+  if (ctx->cli_tx_len > 0) {
+    const auto cli_pkt =
+        ds5_remote::Receiver::EncodeCliRx(ctx->cli_seq++, ctx->cli_tx_buf, ctx->cli_tx_len);
+    if (ctx->uart->Write({cli_pkt.data(), cli_pkt.size()}, op_write_noblock, false) ==
+        ErrorCode::OK) {
+      ctx->cli_tx_len = 0;
     }
   }
 }
@@ -1799,11 +1856,11 @@ static uint8_t spi1_tx_buf[32] __attribute__((section(".axi_ram")));
 static uint8_t spi2_tx_buf[32] __attribute__((section(".axi_ram")));
 static uint8_t spi2_rx_buf[32] __attribute__((section(".axi_ram")));
 static uint8_t spi6_tx_buf[32] __attribute__((section(".ram_d3")));
-static uint8_t uart7_tx_buf[128] __attribute__((section(".axi_ram")));
+static uint8_t uart7_tx_buf[256] __attribute__((section(".axi_ram")));
 static uint8_t uart7_rx_buf[128] __attribute__((section(".axi_ram")));
 static uint8_t usart1_tx_buf[128] __attribute__((section(".axi_ram")));
 static uint8_t usart1_rx_buf[128] __attribute__((section(".axi_ram")));
-static uint8_t usart10_tx_buf[128] __attribute__((section(".axi_ram")));
+static uint8_t usart10_tx_buf[256] __attribute__((section(".axi_ram")));
 static uint8_t usart10_rx_buf[128] __attribute__((section(".axi_ram")));
 static uint8_t usart2_tx_buf[128] __attribute__((section(".axi_ram")));
 static uint8_t usart2_rx_buf[128] __attribute__((section(".axi_ram")));
@@ -1824,7 +1881,7 @@ extern "C" void app_main(void) {
   // clang-format off
   // NOLINTBEGIN
   STM32TimerTimebase timebase(&htim23);
-  PlatformInit(2, 4096);
+  PlatformInit(2, 8192);
   STM32PowerManager power_manager;
 
   /* GPIO Configuration */
@@ -1880,11 +1937,11 @@ extern "C" void app_main(void) {
   STM32UART usart3(&huart3,
               usart3_rx_buf, usart3_tx_buf, 5);
 
-  STM32CANFD fdcan1(&hfdcan1, 5);
+  STM32CANFD fdcan1(&hfdcan1, 16);
 
-  STM32CANFD fdcan2(&hfdcan2, 5);
+  STM32CANFD fdcan2(&hfdcan2, 16);
 
-  STM32CANFD fdcan3(&hfdcan3, 5);
+  STM32CANFD fdcan3(&hfdcan3, 16);
 
   static constexpr auto USB_OTG_HS_LANG_PACK = LibXR::USB::DescriptorStrings::MakeLanguagePack(LibXR::USB::DescriptorStrings::Language::EN_US, "MC02-Infantry", "MC02", "MC02-0001");
   LibXR::USB::CDCUart usb_otg_hs_cdc(LibXR::USB::Endpoint::EPNumber::EP1, LibXR::USB::Endpoint::EPNumber::EP1, LibXR::USB::Endpoint::EPNumber::EP2, 128, 128, 3);
@@ -1904,8 +1961,10 @@ extern "C" void app_main(void) {
   usb_hs.Start(false);
 
   /* Terminal Configuration */
-  STDIO::read_ = usb_otg_hs_cdc.read_port_;
-  STDIO::write_ = usb_otg_hs_cdc.write_port_;
+  static LibXR::Pipe cli_rx_pipe(256);
+  static LibXR::Pipe cli_tx_pipe(1024);
+  STDIO::read_ = &cli_rx_pipe.GetReadPort();
+  STDIO::write_ = &cli_tx_pipe.GetWritePort();
 
   RamFS ramfs("XRobot");
   Terminal<32, 64, 10, 5> terminal(ramfs);
@@ -1983,6 +2042,10 @@ extern "C" void app_main(void) {
   ramfs.Add(ht_cmd);
 
   static Ds5Context ds5_ctx{&uart7, &usart10, {&uart7, &usart10, &usart1, &usart2, &usart3}};
+  ds5_ctx.usb_rx = usb_otg_hs_cdc.read_port_;
+  ds5_ctx.usb_tx = usb_otg_hs_cdc.write_port_;
+  ds5_ctx.cli_rx_in = &cli_rx_pipe.GetWritePort();
+  ds5_ctx.cli_tx_out = &cli_tx_pipe.GetReadPort();
   auto ds5_task = Timer::CreateTask(Ds5PollTask, &ds5_ctx, 2);
   Timer::Add(ds5_task);
   Timer::Start(ds5_task);

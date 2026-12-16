@@ -45,38 +45,41 @@ echo "Using ST Edge AI CLI: $STEDGEAI"
 generate_one() {
   local onnx_file="$1"
   local c_name="$2"
+  local comp="$3"
 
   if [[ ! -f "$onnx_file" ]]; then
     echo "缺少模型文件: $onnx_file" >&2
     exit 1
   fi
 
-  echo "=== Generating $c_name from $(basename "$onnx_file") ==="
+  echo "=== Generating $c_name (compression=$comp) from $(basename "$onnx_file") ==="
   "$STEDGEAI" generate \
     -m "$onnx_file" \
     --target stm32h7 \
     --name "$c_name" \
     -O time \
+    --compression "$comp" \
     --c-api legacy \
     -o "$APP_DIR" \
     --workspace "$WS_TMP/gen_${c_name}"
 
   if [[ "$DO_VALIDATE" -eq 1 ]]; then
-    echo "=== Host-validating $c_name against ONNX ==="
+    echo "=== Host-validating $c_name (compression=$comp) against ONNX ==="
     "$STEDGEAI" validate \
       -m "$onnx_file" \
       --target stm32h7 \
       --mode host \
       --name "$c_name" \
       -O time \
+      --compression "$comp" \
       --c-api legacy \
       -o "$WS_TMP/val_out_${c_name}" \
       --workspace "$WS_TMP/val_${c_name}"
   fi
 }
 
-generate_one "$MODELS_DIR/chassis_actor_best.onnx" "chassis_actor"
-generate_one "$MODELS_DIR/full_vehicle_actor_best.onnx" "full_actor"
+generate_one "$MODELS_DIR/chassis_actor_best.onnx" "chassis_actor" "none"
+generate_one "$MODELS_DIR/full_vehicle_actor_best.onnx" "full_actor" "low"
 
 # 若本机安装了 X-CUBE-AI Pack，则同步更新工程内的 Runtime 头文件和静态库
 if [[ -d "$DEFAULT_PACK_DIR/Middlewares/ST/AI/Inc" ]]; then

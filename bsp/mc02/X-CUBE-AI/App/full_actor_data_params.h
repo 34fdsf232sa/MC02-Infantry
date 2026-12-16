@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    full_actor_data_params.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-08T07:53:30+0800
+  * @date    2026-12-11T20:48:44+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * Copyright (c) 2026 STMicroelectronics.
@@ -28,18 +28,18 @@
 
 
 #define AI_FULL_ACTOR_DATA_ACTIVATIONS_SIZES \
-  { 1536, }
-#define AI_FULL_ACTOR_DATA_ACTIVATIONS_SIZE     (1536)
+  { 3072, }
+#define AI_FULL_ACTOR_DATA_ACTIVATIONS_SIZE     (3072)
 #define AI_FULL_ACTOR_DATA_ACTIVATIONS_COUNT    (1)
-#define AI_FULL_ACTOR_DATA_ACTIVATION_1_SIZE    (1536)
+#define AI_FULL_ACTOR_DATA_ACTIVATION_1_SIZE    (3072)
 
 
 
 #define AI_FULL_ACTOR_DATA_WEIGHTS_SIZES \
-  { 325208, }
-#define AI_FULL_ACTOR_DATA_WEIGHTS_SIZE         (325208)
+  { 296548, }
+#define AI_FULL_ACTOR_DATA_WEIGHTS_SIZE         (296548)
 #define AI_FULL_ACTOR_DATA_WEIGHTS_COUNT        (1)
-#define AI_FULL_ACTOR_DATA_WEIGHT_1_SIZE        (325208)
+#define AI_FULL_ACTOR_DATA_WEIGHT_1_SIZE        (296548)
 
 
 

@@ -186,4 +186,15 @@ TEST(Ds5TelemetryProtocolTest, TelemetryAndAckSerializationChecksumsMatch) {
   EXPECT_EQ(decoded_ack.result_i16[1], 175);
 }
 
+TEST(Ds5TelemetryProtocolTest, CliOutputSerialization) {
+  const std::uint8_t output[] = {'O', 'K', '\n'};
+  const auto down = ds5_remote::Receiver::EncodeCliRx(9U, output, sizeof(output));
+  ds5_cli_rx_frame_t decoded{};
+  std::memcpy(&decoded, down.data(), sizeof(decoded));
+  EXPECT_EQ(decoded.msg_type, DS5_MSG_CLI_RX_DOWN);
+  EXPECT_EQ(decoded.len, sizeof(output));
+  EXPECT_EQ(std::memcmp(decoded.data, output, sizeof(output)), 0);
+  EXPECT_EQ(decoded.crc16, ds5_crc16_ccitt(down.data(), down.size() - sizeof(std::uint16_t)));
+}
+
 }  // namespace

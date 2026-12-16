@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    full_actor_data.c
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-08T07:53:30+0800
+  * @date    2026-12-11T20:48:44+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
@@ -21,13 +21,13 @@
 AI_API_DECLARE_BEGIN
 ai_buffer g_full_actor_data_map_activations[AI_FULL_ACTOR_DATA_ACTIVATIONS_COUNT] = {
   AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 1536, 1, 1),
-    1536, NULL, NULL),    /* heap_overlay_pool */
+    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 3072, 1, 1),
+    3072, NULL, NULL),    /* heap_overlay_pool */
   };
 ai_buffer g_full_actor_data_map_weights[AI_FULL_ACTOR_DATA_WEIGHTS_COUNT] = {
   AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 325208, 1, 1),
-    325208, NULL, s_full_actor_weights_array_u64),   /* weights_array */
+    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 296548, 1, 1),
+    296548, NULL, s_full_actor_weights_array_u64),   /* weights_array */
   };
 
 

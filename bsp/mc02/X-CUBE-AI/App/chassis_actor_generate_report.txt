@@ -1,18 +1,18 @@
 ST Edge AI Core v2.2.0-20266 2adc00962
-Created date          : 2026-12-08 07:53:15
-Parameters            : generate -m /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/Models/chassis_actor_best.onnx --target stm32h7 --name chassis_actor -O time --c-api legacy -o /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App --workspace /tmp/stedgeai_ws_chassis
+Created date          : 2026-12-11 20:47:46
+Parameters            : generate -m bsp/mc02/X-CUBE-AI/Models/chassis_actor_best.onnx --target stm32h7 --name chassis_actor -O time --compression none --c-api legacy -o bsp/mc02/X-CUBE-AI/App --workspace <temporary-workspace>/gen_chassis_actor
 
 Exec/report summary (generate)
 --------------------------------------------------------------------------------------------------------------------
-model file         :   /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/Models/chassis_actor_best.onnx   
+model file         :   bsp/mc02/X-CUBE-AI/Models/chassis_actor_best.onnx
 type               :   onnx                                                                                         
 c_name             :   chassis_actor                                                                                
-compression        :   lossless                                                                                     
+compression        :   none
 options            :   allocate-inputs, allocate-outputs                                                            
 optimization       :   time                                                                                         
 target/series      :   stm32h7                                                                                      
-workspace dir      :   /tmp/stedgeai_ws_chassis                                                                     
-output dir         :   /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App                              
+workspace dir      :   <temporary-workspace>/gen_chassis_actor
+output dir         :   bsp/mc02/X-CUBE-AI/App
 model_fmt          :   float                                                                                        
 model_name         :   chassis_actor_best                                                                           
 model_hash         :   0x0f5cc4528e79ab9986a852286e7d390d                                                           
@@ -302,10 +302,10 @@ macc=84,818 weights=310,872 act=1,536 ram_io=0
 
 Generated files (7)
 --------------------------------------------------------------------------------------------- 
-/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_data_params.h   
-/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_data_params.c   
-/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_data.h          
-/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_data.c          
-/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor_config.h        
-/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor.h               
-/home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App/chassis_actor.c               
+bsp/mc02/X-CUBE-AI/App/chassis_actor_data_params.h
+bsp/mc02/X-CUBE-AI/App/chassis_actor_data_params.c
+bsp/mc02/X-CUBE-AI/App/chassis_actor_data.h
+bsp/mc02/X-CUBE-AI/App/chassis_actor_data.c
+bsp/mc02/X-CUBE-AI/App/chassis_actor_config.h
+bsp/mc02/X-CUBE-AI/App/chassis_actor.h
+bsp/mc02/X-CUBE-AI/App/chassis_actor.c

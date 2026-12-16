@@ -30,7 +30,9 @@ enum {
   DS5_MSG_FEEDBACK_DOWN = 0x81,      // MC02 -> Pico 手柄灯条/震动回传帧 (12 B, 50 Hz)
   DS5_MSG_TELEMETRY_DOWN = 0x82,     // MC02 -> Pico -> Android 实时姿态与 RL 状态遥测帧 (84 B, 50 Hz)
   DS5_MSG_ACK_DOWN = 0x83,           // MC02/Pico -> Android 指令执行应答与校准结果帧 (24 B)
-  DS5_MSG_BRIDGE_STATUS_DOWN = 0x84  // Pico -> Android 桥接器与手柄链路心跳帧 (36 B, 5 Hz)
+  DS5_MSG_BRIDGE_STATUS_DOWN = 0x84, // Pico -> Android 桥接器与手柄链路心跳帧 (36 B, 5 Hz)
+  DS5_MSG_CLI_RX_DOWN = 0x85,        // MC02 -> Pico/Host CLI 串口透传输出帧 (64 B, 按需)
+  DS5_CLI_RX_CHUNK_BYTES = 57
 };
 
 // 0x01 flags 位定义
@@ -79,7 +81,8 @@ enum {
   // Pico 2 W 本地处理的桥接管理命令 (0x20..0x2F)
   DS5_ACT_PICO_RUMBLE_LED_TEST = 0x20, // arg_i16 = [r, g, b, rumble]，测试当前配对手柄灯条与震动
   DS5_ACT_PICO_LOCK_DS5_MAC = 0x21,    // arg_u8: 1=绑定当前已连接 DS5 MAC 白名单, 0=解除白名单绑定
-  DS5_ACT_PICO_FORGET_BT_KEYS = 0x22   // 清除 Pico 保存的蓝牙配对密钥并重新扫描
+  DS5_ACT_PICO_FORGET_BT_KEYS = 0x22,  // 清除 Pico 保存的蓝牙配对密钥并重新扫描
+  DS5_ACT_PICO_ENTER_BOOTSEL = 0x23    // arg_u8 == 0xB0: 远程触发 Pico 2 W 复位进入 BOOTSEL
 };
 
 // 0x83 ACK 状态码
@@ -263,6 +266,17 @@ typedef struct {
   uint16_t crc16;                // CRC-16/CCITT-FALSE (覆盖前 34 字节)
 } ds5_bridge_status_frame_t;
 
+// 0x85: MC02 -> Pico/Host CLI 串口透传输出帧（总长 64 字节，小端）
+typedef struct {
+  uint8_t sof0;
+  uint8_t sof1;
+  uint8_t msg_type;                       // DS5_MSG_CLI_RX_DOWN (0x85)
+  uint8_t seq;
+  uint8_t len;                            // 0..DS5_CLI_RX_CHUNK_BYTES (57)
+  uint8_t data[DS5_CLI_RX_CHUNK_BYTES];
+  uint16_t crc16;                         // CRC-16/CCITT-FALSE (覆盖前 62 字节)
+} ds5_cli_rx_frame_t;
+
 #pragma pack(pop)
 
 #ifdef __cplusplus
@@ -273,6 +287,7 @@ static_assert(sizeof(ds5_feedback_frame_t) == 12, "ds5_feedback_frame_t size mis
 static_assert(sizeof(ds5_telemetry_frame_t) == 84, "ds5_telemetry_frame_t size mismatch");
 static_assert(sizeof(ds5_ack_frame_t) == 24, "ds5_ack_frame_t size mismatch");
 static_assert(sizeof(ds5_bridge_status_frame_t) == 36, "ds5_bridge_status_frame_t size mismatch");
+static_assert(sizeof(ds5_cli_rx_frame_t) == 64, "ds5_cli_rx_frame_t size mismatch");
 #else
 _Static_assert(sizeof(ds5_cmd_frame_t) == 22, "ds5_cmd_frame_t size mismatch");
 _Static_assert(sizeof(ds5_app_cmd_frame_t) == 28, "ds5_app_cmd_frame_t size mismatch");
@@ -281,6 +296,7 @@ _Static_assert(sizeof(ds5_feedback_frame_t) == 12, "ds5_feedback_frame_t size mi
 _Static_assert(sizeof(ds5_telemetry_frame_t) == 84, "ds5_telemetry_frame_t size mismatch");
 _Static_assert(sizeof(ds5_ack_frame_t) == 24, "ds5_ack_frame_t size mismatch");
 _Static_assert(sizeof(ds5_bridge_status_frame_t) == 36, "ds5_bridge_status_frame_t size mismatch");
+_Static_assert(sizeof(ds5_cli_rx_frame_t) == 64, "ds5_cli_rx_frame_t size mismatch");
 #endif
 
 // CRC-16/CCITT-FALSE (poly=0x1021, init=0xFFFF)
@@ -316,6 +332,8 @@ static inline size_t ds5_expected_frame_size(uint8_t msg_type) {
       return sizeof(ds5_ack_frame_t);
     case DS5_MSG_BRIDGE_STATUS_DOWN:
       return sizeof(ds5_bridge_status_frame_t);
+    case DS5_MSG_CLI_RX_DOWN:
+      return sizeof(ds5_cli_rx_frame_t);
     default:
       return 0u;
   }

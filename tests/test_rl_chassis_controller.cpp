@@ -197,3 +197,48 @@ TEST(RlChassisController, SafetyFaultLatchesZeroTorqueUntilDeadmanReleased) {
   auto out_restart = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
   EXPECT_EQ(out_restart.mode, control::RlMode::kSoftStart);
 }
+
+TEST(RlChassisController, FullVehicleSpringlessPresetAndHeightFeedforwardScaling) {
+  auto params = control::PresetRlChassisParams(control::RlModelKind::kFullVehicle);
+  EXPECT_FLOAT_EQ(params.hip_span, 0.35f);
+  EXPECT_FLOAT_EQ(params.hip_kp, 80.0f);
+  EXPECT_FLOAT_EQ(params.hip_kd, 2.6f);
+  EXPECT_FLOAT_EQ(params.hip_ff_dz_gain, 2.4f);
+  EXPECT_FLOAT_EQ(params.hip_ff[0], 2.4989f);
+  EXPECT_FLOAT_EQ(params.hip_ff[1], -10.2442f);
+  EXPECT_FLOAT_EQ(params.hip_ff[2], 2.4989f);
+  EXPECT_FLOAT_EQ(params.hip_ff[3], -10.2442f);
+
+  params.soft_start_steps = 0;
+  control::RlChassisController ctrl(params);
+  MockPolicy policy{};
+  policy.next_action = {1.0f, 0.0f, 0.0f, 0.0f, 0.5f, -0.5f};
+
+  auto st = MakeNominalState(params);
+
+  // dz = 0: ff_dz_scale = 1.0, hip_span = 0.35 -> LF target = nom[0] + 0.35
+  control::RlChassisCommand cmd0{0.0f, 0.0f, 0.0f, true};
+  const auto out0 = ctrl.Step(st, cmd0, &MockPolicy::Infer, &policy);
+  EXPECT_NEAR(out0.q_hip_target[0], params.nom_hips[0] + 0.35f, 1e-6f);
+  EXPECT_NEAR(out0.tau_hip_ff[0], 2.4989f, 1e-4f);
+  EXPECT_NEAR(out0.tau_hip_ff[1], -10.2442f, 1e-4f);
+
+  // dz = +0.05 -> scale = 1.0 - 2.4 * 0.05 = 0.88
+  control::RlChassisCommand cmd_hi{0.0f, 0.0f, 0.05f, true};
+  const auto out_hi = ctrl.Step(st, cmd_hi, &MockPolicy::Infer, &policy);
+  EXPECT_NEAR(out_hi.tau_hip_ff[0], 2.4989f * 0.88f, 1e-4f);
+  EXPECT_NEAR(out_hi.tau_hip_ff[1], -10.2442f * 0.88f, 1e-4f);
+
+  // dz = -0.05 -> scale = 1.0 - 2.4 * (-0.05) = 1.12
+  control::RlChassisCommand cmd_lo{0.0f, 0.0f, -0.05f, true};
+  const auto out_lo = ctrl.Step(st, cmd_lo, &MockPolicy::Infer, &policy);
+  EXPECT_NEAR(out_lo.tau_hip_ff[0], 2.4989f * 1.12f, 1e-4f);
+  EXPECT_NEAR(out_lo.tau_hip_ff[1], -10.2442f * 1.12f, 1e-4f);
+
+  // kChassisOnly keeps hip_ff_dz_gain = 0 (no dz scaling)
+  auto c_params = control::PresetRlChassisParams(control::RlModelKind::kChassisOnly);
+  c_params.soft_start_steps = 0;
+  control::RlChassisController ctrl_c(c_params);
+  const auto out_c = ctrl_c.Step(MakeNominalState(c_params), cmd_hi, &MockPolicy::Infer, &policy);
+  EXPECT_NEAR(out_c.tau_hip_ff[0], c_params.hip_ff[0], 1e-4f);
+}

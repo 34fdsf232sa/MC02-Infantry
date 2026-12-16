@@ -1,0 +1,27 @@
+diff --git a/driver/st/stm32_canfd.cpp b/driver/st/stm32_canfd.cpp
+index f8cb65a..fbb6386 100644
+--- a/driver/st/stm32_canfd.cpp
++++ b/driver/st/stm32_canfd.cpp
+@@ -46,8 +46,9 @@ static inline uint32_t BytesToDlc(uint32_t n)
+ {
+   if (n <= 8U)
+   {
+-    return n;
+-  }  // FDCAN_DLC_BYTES_0..8 == 0..8
++    // G4 的 HAL: FDCAN_DLC_BYTES_n == n；H7 的 HAL: FDCAN_DLC_BYTES_n == n << 16。
++    return n * (FDCAN_DLC_BYTES_8 / 8U);
++  }
+   if (n <= 12U)
+   {
+     return FDCAN_DLC_BYTES_12;
+@@ -78,8 +79,8 @@ static inline uint32_t BytesToDlc(uint32_t n)
+ static inline uint32_t DlcToBytes(uint32_t dlc)
+ {
+   if (dlc <= FDCAN_DLC_BYTES_8)
+-  {  // 0..8 → 0..8
+-    return dlc;
++  {  // 0..8 → 0..8（H7 的 HAL 编码为 n << 16，先还原成字节数）
++    return dlc / (FDCAN_DLC_BYTES_8 / 8U);
+   }
+   else if (dlc == FDCAN_DLC_BYTES_12)
+   {

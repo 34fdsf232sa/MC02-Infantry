@@ -827,44 +827,44 @@
   ],
   "environment": {
     "generated_model": {
-      "generated_time": "2026-12-08T07:53:14+0800",
+      "generated_time": "2026-12-11T20:47:45+0800",
       "model_files": [
         {
           "name": "chassis_actor_data_params.h",
-          "signature": "0x4b408794b2dbc2b3055b5931a9b78f6c"
+          "signature": "0xfb449ca204a9f4a8ef1a0c4e9c30b623"
         },
         {
           "name": "chassis_actor_data_params.c",
-          "signature": "0xe6f6a8476e40a632b678032495170fa8"
+          "signature": "0x5d02d27736a0b957eafb18b72855a397"
         },
         {
           "name": "chassis_actor_data.h",
-          "signature": "0xdf731a9500bcdec0c0a11d799071cfa0"
+          "signature": "0xf8537cbfb7a567b1be42b476dd06f6e1"
         },
         {
           "name": "chassis_actor_data.c",
-          "signature": "0x3829812b91882ecf73d4e2a09c3eb638"
+          "signature": "0xa5beb7a0029602432838a13b1a8185a6"
         },
         {
           "name": "chassis_actor_config.h",
-          "signature": "0x38ad10cea6438644ab2e6bb1b353b2f4"
+          "signature": "0x025eaca7cb91535deaa86cafcb6e56cd"
         },
         {
           "name": "chassis_actor.h",
-          "signature": "0x5ff12eb3a180a28a0495c337a51e43aa"
+          "signature": "0xd7ce5ce778a632bfcdd22923e227bf5f"
         },
         {
           "name": "chassis_actor.c",
-          "signature": "0xfedebfa98f2912830ef73c849657d6b1"
+          "signature": "0x2ff0a425ef6f5405b423371308854302"
         }
       ],
       "name": "chassis_actor"
     },
-    "network_signature": "0xd8420e19a1cb9cd9",
+    "network_signature": "0xdde503922a12dc4f",
     "test_name": "",
     "tools": [
       {
-        "arguments": "generate -m /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/Models/chassis_actor_best.onnx --target stm32h7 --name chassis_actor -O time --c-api legacy -o /home/zhuo-skadi/Documents/MC02-Infantry/bsp/mc02/X-CUBE-AI/App --workspace /tmp/stedgeai_ws_chassis",
+        "arguments": "generate -m bsp/mc02/X-CUBE-AI/Models/chassis_actor_best.onnx --target stm32h7 --name chassis_actor -O time --compression none --c-api legacy -o bsp/mc02/X-CUBE-AI/App --workspace <temporary-workspace>/gen_chassis_actor",
         "environment": [],
         "input_model": {
           "model_files": [

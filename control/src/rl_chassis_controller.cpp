@@ -23,18 +23,24 @@ RlChassisParams PresetRlChassisParams(RlModelKind kind) {
   RlChassisParams p{};
   p.model_kind = kind;
   if (kind == RlModelKind::kFullVehicle) {
-    // 严格对应 balance_full_vehicle_description/training/full_vehicle_env.py
+    // 严格对应 balance_full_vehicle_description/training/full_vehicle_env.py (v3_1_springless)
     p.envelope_mode = RlEnvelopeMode::kLinearSymmetric;
     p.nom_hips = {0.42463930f, -0.22568461f, 0.42415699f, -0.22522276f};
-    p.hip_ff = {-1.18091721f, 0.35295253f, -0.70977427f, -0.17828454f};
-    p.hip_kp = 52.0f;
-    p.hip_kd = 1.6f;
-    p.hip_span = 0.45f;
+    p.hip_ff = {2.4989f, -10.2442f, 2.4989f, -10.2442f};
+    p.hip_ff_dz_gain = 2.4f;
+    p.hip_ff_dz_scale_min = 0.70f;
+    p.hip_ff_dz_scale_max = 1.30f;
+    p.hip_kp = 80.0f;
+    p.hip_kd = 2.6f;
+    p.hip_span = 0.35f;
   } else {
     // 严格对应 balance_chassis_description/training/multiscene_env.py
     p.envelope_mode = RlEnvelopeMode::kDirectedCorner15;
     p.nom_hips = {0.425f, -0.225f, 0.425f, -0.225f};
     p.hip_ff = {5.2003270f, -5.7378668f, 5.1966265f, -5.7237352f};
+    p.hip_ff_dz_gain = 0.0f;
+    p.hip_ff_dz_scale_min = 0.70f;
+    p.hip_ff_dz_scale_max = 1.30f;
     p.hip_kp = 45.0f;
     p.hip_kd = 1.4f;
     p.hip_span = 0.45f;
@@ -348,6 +354,12 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
   // 6. 500 Hz 内环关节目标角、阻抗参数与速度-力矩包络力矩计算
   const std::array<float, kRlNumHips> rl_q_des = ComputeHipTargets(last_action_);
   const float scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
+  const float dz_cmd = Clamp(Sanitize(cmd.dz), params_.min_cmd_dz, params_.max_cmd_dz);
+  const float ff_dz_scale =
+      (params_.hip_ff_dz_gain > 0.0f)
+          ? Clamp(1.0f - params_.hip_ff_dz_gain * dz_cmd, params_.hip_ff_dz_scale_min,
+                  params_.hip_ff_dz_scale_max)
+          : 1.0f;
 
   out.mode = mode_;
   out.fault = RlFault::kNone;
@@ -357,7 +369,7 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
 
   for (std::size_t i = 0; i < kRlNumHips; ++i) {
     const float q_des = (1.0f - alpha) * q_start_[i] + alpha * rl_q_des[i];
-    const float ff = alpha * params_.hip_ff[i];
+    const float ff = alpha * params_.hip_ff[i] * ff_dz_scale;
     out.q_hip_target[i] = q_des;
     out.tau_hip_ff[i] = Clamp(ff * scale, -params_.hw_hip_torque_limit, params_.hw_hip_torque_limit);
 

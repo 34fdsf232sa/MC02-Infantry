@@ -81,6 +81,11 @@ struct RlChassisParams {
   // 名义站立髋角 [LF, LR, RF, RR] (rad) 与静态重力/氮气弹簧平衡前馈力矩 (N·m)
   std::array<float, kRlNumHips> nom_hips{0.425f, -0.225f, 0.425f, -0.225f};
   std::array<float, kRlNumHips> hip_ff{5.2003270f, -5.7378668f, 5.1966265f, -5.7237352f};
+  // 无氮气弹簧模型按期望高度偏移 dz 对静态前馈力矩进行线性补偿:
+  //   ff_scale = Clamp(1 - hip_ff_dz_gain * dz, hip_ff_dz_scale_min, hip_ff_dz_scale_max)
+  float hip_ff_dz_gain = 0.0f;
+  float hip_ff_dz_scale_min = 0.70f;
+  float hip_ff_dz_scale_max = 1.30f;
 
   // 关节空间阻抗与位置映射参数
   float hip_kp = 45.0f;

@@ -108,6 +108,25 @@ class Receiver {
 
   std::size_t PendingAppCommands() const { return cmd_q_count_; }
 
+  static std::array<std::uint8_t, sizeof(ds5_cli_rx_frame_t)> EncodeCliRx(
+      std::uint8_t seq, const std::uint8_t* data, std::size_t len) {
+    ds5_cli_rx_frame_t f{};
+    f.sof0 = DS5_REMOTE_SOF0;
+    f.sof1 = DS5_REMOTE_SOF1;
+    f.msg_type = DS5_MSG_CLI_RX_DOWN;
+    f.seq = seq;
+    const std::size_t clamped = len > DS5_CLI_RX_CHUNK_BYTES ? DS5_CLI_RX_CHUNK_BYTES : len;
+    f.len = static_cast<std::uint8_t>(clamped);
+    if (data != nullptr && clamped > 0) {
+      std::memcpy(f.data, data, clamped);
+    }
+    std::array<std::uint8_t, sizeof(ds5_cli_rx_frame_t)> out{};
+    std::memcpy(out.data(), &f, sizeof(f));
+    const std::uint16_t crc = ds5_crc16_ccitt(out.data(), sizeof(f) - sizeof(std::uint16_t));
+    std::memcpy(out.data() + sizeof(f) - sizeof(std::uint16_t), &crc, sizeof(crc));
+    return out;
+  }
+
   static std::array<std::uint8_t, sizeof(ds5_feedback_frame_t)> EncodeFeedback(
       std::uint8_t seq, std::uint8_t r, std::uint8_t g, std::uint8_t b,
       std::uint8_t rumble_weak = 0, std::uint8_t rumble_strong = 0, std::uint8_t fault_code = 0) {

@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    full_actor_data.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-08T07:53:30+0800
+  * @date    2026-12-11T20:48:44+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * Copyright (c) 2026 STMicroelectronics.
@@ -32,7 +32,7 @@ AI_DEPRECATED
 AI_API_DECLARE_BEGIN
 
 
-extern const ai_u64 s_full_actor_weights_array_u64[40651];
+extern const ai_u64 s_full_actor_weights_array_u64[37069];
 
 
 
