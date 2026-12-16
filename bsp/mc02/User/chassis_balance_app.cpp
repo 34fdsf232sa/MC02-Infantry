@@ -972,9 +972,7 @@ bool ChassisBalanceApp::HandleAppCommand(
     }
 
     case DS5_ACT_PING_SENSORS: {
-      if (!armed_.load(std::memory_order_acquire)) {
-        SendZeroGainHipPing(true);
-      }
+      // Keep the legacy command as a read-only snapshot of received feedback.
       std::uint32_t mask = 0U;
       for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
         drivers::MitFeedback fb{};
@@ -1339,12 +1337,6 @@ Ds5FeedbackHint ChassisBalanceApp::GetDs5FeedbackHint(
 
 void ChassisBalanceApp::PrintStatus() {
   using LibXR::STDIO;
-  // 若当前未解锁，发送一轮零增益查询（不使能电机）以刷新四髋角度显示
-  if (!armed_.load(std::memory_order_acquire)) {
-    SendZeroGainHipPing(true);
-    LibXR::Thread::Sleep(10);
-  }
-
   const TelemetrySnapshot t = CopyTelemetry();
   const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
   const auto kind = controller_.Params().model_kind;
@@ -1484,16 +1476,12 @@ int ChassisBalanceApp::CmdDiag(int argc, char** argv) {
   if (secs < 1) secs = 1;
   if (secs > 30) secs = 30;
 
-  STDIO::Printf<"开始只读传感器与极性诊断 %ds（零增益轮询，不使能电机力矩）：\r\n">(secs);
+  STDIO::Printf<"开始只读传感器与极性诊断 %ds（使用已接收反馈，不发 CAN 指令）：\r\n">(secs);
   STDIO::Printf<"  核对准则：水平直立 up_z≈+1.00；车头低头 pitch>0 且 up_x<0；左轮/右轮手推向前 dq_L>0, dq_R>0\r\n">();
 
   const std::uint32_t t0 = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
   while ((static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds()) - t0) <
          static_cast<std::uint32_t>(secs * 1000)) {
-    if (!armed_.load(std::memory_order_acquire)) {
-      SendZeroGainHipPing(true);
-      LibXR::Thread::Sleep(5);
-    }
     const TelemetrySnapshot t = CopyTelemetry();
     char p_s[12], r_s[12], ux_s[12], uz_s[12], q0[12], q1[12], q2[12], q3[12], wl[12], wr[12];
     FmtFixed(r_s, sizeof(r_s), t.imu.rpy.roll * kRadToDeg, 1);
@@ -1823,10 +1811,7 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
     return 0;
   }
   if (sub == "ping") {
-    if (!app->armed_.load(std::memory_order_acquire)) {
-      app->SendZeroGainHipPing(true);
-      LibXR::Thread::Sleep(15);
-    }
+    // Retain the old CLI name as an alias for passive status.
     app->PrintStatus();
     return 0;
   }

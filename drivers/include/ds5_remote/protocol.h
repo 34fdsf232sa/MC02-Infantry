@@ -62,7 +62,7 @@ enum {
 // 0x02 App 校准与控制命令 ID
 enum {
   DS5_ACT_EMERGENCY_STOP = 0x01,       // 紧急停机并解锁归零（任意状态下立即生效）
-  DS5_ACT_PING_SENSORS = 0x02,         // 零增益轮询四路小米关节编码器（不施加力矩）
+  DS5_ACT_PING_SENSORS = 0x02,         // 兼容旧客户端：读取已有电机反馈，不发 CAN 指令
   DS5_ACT_CALIBRATE_IMU = 0x03,        // 静止采样校准 BMI088 陀螺零偏并初始化重力水平面
   DS5_ACT_SET_IMU_AXIS_MAP = 0x04,     // arg_u8 = imu_axis_code (0..47)，更新轴映射并重校准水平
   DS5_ACT_ZERO_HIPS_NOMINAL = 0x05,    // 按当前物理站姿捕获四髋名义零点偏移
