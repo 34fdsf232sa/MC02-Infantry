@@ -11,21 +11,38 @@ float Sanitize(float x) { return std::isfinite(x) ? x : 0.0f; }
 
 float Clamp(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
 
+float Unit(float x) { return Clamp(x, 0.0f, 1.0f); }
+
+float SmoothStep(float u) {
+  u = Unit(u);
+  return u * u * (3.0f - 2.0f * u);
+}
+
 float SignNonZero(float x) {
   if (x > 0.0f) return 1.0f;
   if (x < 0.0f) return -1.0f;
   return 0.0f;
 }
 
+bool IsHeadlessMode(StandupMode mode) {
+  return mode == StandupMode::kRlUnifiedHeadless || mode == StandupMode::kLqrHeadless;
+}
+
+bool IsLqrRoute(StandupMode mode) {
+  return mode == StandupMode::kLqrHeadless || mode == StandupMode::kLqrToRlFull;
+}
+
 }  // namespace
 
-RlChassisParams PresetRlChassisParams(RlModelKind kind) {
+RlChassisParams PresetRlChassisParams(StandupMode mode) {
   RlChassisParams p{};
-  p.model_kind = kind;
-  if (kind == RlModelKind::kFullVehicle) {
-    // 严格对应 MC02-Infantry-RL v4_20guide_wheels_6dof（0 N 无气弹簧 + 20 导轮）
+  p.standup_mode = mode;
+
+  if (mode == StandupMode::kLegacyDirect) {
+    p.model_kind = RlModelKind::kFullVehicle;
     p.envelope_mode = RlEnvelopeMode::kLinearSymmetric;
-    p.nom_hips = {0.42463930f, -0.22568461f, 0.42415699f, -0.22522276f};
+    p.nom_hips = {0.425f, -0.225f, 0.425f, -0.225f};
+    p.actor_nom_hips = {0.42463930f, -0.22568461f, 0.42415699f, -0.22522276f};
     p.hip_ff = {2.4989f, -10.2442f, 2.4989f, -10.2442f};
     p.height_scaled_hip_ff = true;
     p.hip_kp = 80.0f;
@@ -35,21 +52,68 @@ RlChassisParams PresetRlChassisParams(RlModelKind kind) {
     p.max_cmd_wz = 2.40f;
     p.min_cmd_dz = -0.06f;
     p.max_cmd_dz = 0.06f;
+    p.start_min_up_z = 0.70f;
+    return p;
+  }
+
+  p.envelope_mode = RlEnvelopeMode::kLinearSymmetric;
+  p.nom_hips = {0.425f, -0.225f, 0.425f, -0.225f};
+  p.height_scaled_hip_ff = true;
+  p.hip_kp = 80.0f;
+  p.hip_kd = 2.6f;
+  p.hip_span = 0.35f;
+  p.start_min_up_z = 0.8660254f;  // cos(30 deg)
+  p.run_min_up_z = 0.50f;         // cos(60 deg)
+  p.standup_timeout_s = 4.0f;
+
+  if (IsHeadlessMode(mode)) {
+    p.model_kind = RlModelKind::kChassisOnly;
+    p.actor_nom_hips = {0.42644856f, -0.23181598f, 0.42646477f, -0.23071284f};
+    p.hip_ff = {6.9073735f, -7.8605433f, 7.0624533f, -8.0571839f};
+    p.max_cmd_vx = 0.7f;
+    p.max_cmd_wz = 1.0f;
+    p.min_cmd_dz = -0.05f;
+    p.max_cmd_dz = 0.05f;
   } else {
-    // 严格对应 balance_chassis_description/training/multiscene_env.py
+    p.model_kind = RlModelKind::kFullVehicle;
+    p.actor_nom_hips = {0.40992137f, -0.24506667f, 0.40993757f, -0.24396352f};
+    p.hip_ff = {8.2129f, -9.0951f, 8.3367f, -9.2452f};
+    p.max_cmd_vx = 0.8f;
+    p.max_cmd_wz = 1.2f;
+    p.min_cmd_dz = -0.05f;
+    p.max_cmd_dz = 0.05f;
+  }
+  return p;
+}
+
+RlChassisParams PresetRlChassisParams(RlModelKind kind) {
+  if (kind == RlModelKind::kFullVehicle) {
+    return PresetRlChassisParams(StandupMode::kRlUnifiedFull);
+  }
+  if (kind == RlModelKind::kLegacy25D) {
+    RlChassisParams p{};
+    p.standup_mode = StandupMode::kLegacyDirect;
+    p.model_kind = RlModelKind::kLegacy25D;
     p.envelope_mode = RlEnvelopeMode::kDirectedCorner15;
     p.nom_hips = {0.425f, -0.225f, 0.425f, -0.225f};
+    p.actor_nom_hips = p.nom_hips;
     p.hip_ff = {5.2003270f, -5.7378668f, 5.1966265f, -5.7237352f};
     p.height_scaled_hip_ff = false;
     p.hip_kp = 45.0f;
     p.hip_kd = 1.4f;
     p.hip_span = 0.45f;
+    p.max_cmd_vx = 2.0f;
+    p.max_cmd_wz = 4.0f;
+    p.min_cmd_dz = -0.05f;
+    p.max_cmd_dz = 0.06f;
+    p.start_min_up_z = 0.70f;
+    return p;
   }
-  return p;
+  return PresetRlChassisParams(StandupMode::kRlUnifiedHeadless);
 }
 
 std::size_t RlFrameDim(RlModelKind kind) {
-  return kind == RlModelKind::kFullVehicle ? kRlFullFrameDim : kRlChassisFrameDim;
+  return kind == RlModelKind::kLegacy25D ? kRlChassisFrameDim : kRlFullFrameDim;
 }
 
 std::size_t RlObsDim(RlModelKind kind) {
@@ -57,7 +121,31 @@ std::size_t RlObsDim(RlModelKind kind) {
 }
 
 const char* RlModelKindName(RlModelKind kind) {
-  return kind == RlModelKind::kFullVehicle ? "full_actor_v4(145D,0N)" : "chassis_actor(125D)";
+  switch (kind) {
+    case RlModelKind::kChassisOnly:
+      return "v6_headless(145D,0N)";
+    case RlModelKind::kFullVehicle:
+      return "v6_full(145D,0N)";
+    case RlModelKind::kLegacy25D:
+      return "legacy(125D)";
+  }
+  return "UNKNOWN";
+}
+
+const char* StandupModeName(StandupMode mode) {
+  switch (mode) {
+    case StandupMode::kRlUnifiedHeadless:
+      return "RL_UNIFIED_HEADLESS";
+    case StandupMode::kLqrHeadless:
+      return "LQR_HEADLESS";
+    case StandupMode::kRlUnifiedFull:
+      return "RL_UNIFIED";
+    case StandupMode::kLqrToRlFull:
+      return "LQR_TO_RL_WALK";
+    case StandupMode::kLegacyDirect:
+      return "LEGACY_DIRECT";
+  }
+  return "UNKNOWN";
 }
 
 const char* RlModeName(RlMode mode) {
@@ -90,6 +178,8 @@ const char* RlFaultName(RlFault fault) {
       return "JOINT_LIMIT";
     case RlFault::kInferenceFailed:
       return "INFER_FAILED";
+    case RlFault::kStandupTimeout:
+      return "STANDUP_TIMEOUT";
   }
   return "UNKNOWN";
 }
@@ -98,6 +188,9 @@ RlChassisController::RlChassisController(const RlChassisParams& params) : params
   params_.torque_scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
   if (params_.policy_decimation == 0u) {
     params_.policy_decimation = 1u;
+  }
+  if (!(params_.control_dt > 0.0f)) {
+    params_.control_dt = 0.002f;
   }
   Reset();
 }
@@ -108,10 +201,22 @@ void RlChassisController::Reset() {
   history_initialized_ = false;
   decimation_counter_ = 0;
   soft_start_counter_ = 0;
+  standup_ticks_ = 0;
   policy_steps_ = 0;
   q_start_ = params_.nom_hips;
   last_action_.fill(0.0f);
   obs_history_.fill(0.0f);
+
+  LqrStandupParams lp{};
+  lp.headless = (params_.model_kind == RlModelKind::kChassisOnly) ||
+                IsHeadlessMode(params_.standup_mode);
+  lp.ramp_s = static_cast<double>(params_.lqr_ramp_s > 0.0f ? params_.lqr_ramp_s : 1.15f);
+  lp.delay_s = static_cast<double>(Clamp(Sanitize(params_.lqr_delay_s), 0.0f, 0.020f));
+  lqr_.Reset(lp);
+  walk_history_.Reset(lp.headless);
+  lqr_out_ = LqrStandupOutput{};
+  in_blend_ = false;
+  blend_elapsed_ = 0.0f;
 }
 
 void RlChassisController::SetParams(const RlChassisParams& params) {
@@ -119,6 +224,9 @@ void RlChassisController::SetParams(const RlChassisParams& params) {
   params_.torque_scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
   if (params_.policy_decimation == 0u) {
     params_.policy_decimation = 1u;
+  }
+  if (!(params_.control_dt > 0.0f)) {
+    params_.control_dt = 0.002f;
   }
   Reset();
 }
@@ -152,9 +260,9 @@ std::size_t RlChassisController::BuildSingleFrame(
   frame_out[7] = wz * 0.5f;
   frame_out[8] = dz * 10.0f;
 
-  // [9..12]: 四髋关节角相对名义姿态的偏差 q_hip - nom_hips
+  // [9..12]: 四髋关节角相对策略均衡零点的偏差 q_hip - actor_nom_hips
   for (std::size_t i = 0; i < kRlNumHips; ++i) {
-    frame_out[9u + i] = Sanitize(state.q_hip[i]) - params_.nom_hips[i];
+    frame_out[9u + i] = Sanitize(state.q_hip[i]) - params_.actor_nom_hips[i];
   }
 
   // [13..16]: 四髋关节角速度 * 0.12
@@ -167,10 +275,12 @@ std::size_t RlChassisController::BuildSingleFrame(
   frame_out[18] = Sanitize(state.dq_wheel[1]) * 0.05f;
 
   std::size_t idx = 19u;
-  if (params_.model_kind == RlModelKind::kFullVehicle) {
-    const float gyaw = state.gimbal_online ? Sanitize(state.gimbal_yaw) : 0.0f;
-    const float gpitch = state.gimbal_online ? Sanitize(state.gimbal_pitch) : 0.0f;
-    const float gdyaw = state.gimbal_online ? Sanitize(state.gimbal_yaw_rate) : 0.0f;
+  if (params_.model_kind != RlModelKind::kLegacy25D) {
+    const bool use_aux =
+        (params_.model_kind == RlModelKind::kFullVehicle) && state.gimbal_online;
+    const float gyaw = use_aux ? Sanitize(state.gimbal_yaw) : 0.0f;
+    const float gpitch = use_aux ? Sanitize(state.gimbal_pitch) : 0.0f;
+    const float gdyaw = use_aux ? Sanitize(state.gimbal_yaw_rate) : 0.0f;
     frame_out[idx++] = std::sin(gyaw);
     frame_out[idx++] = std::cos(gyaw);
     frame_out[idx++] = gpitch * 2.0f;
@@ -189,7 +299,7 @@ std::size_t RlChassisController::BuildSingleFrame(
   return idx;
 }
 
-RlFault RlChassisController::CheckSafety(const RlChassisState& state, bool starting) const {
+RlFault RlChassisController::CheckSafety(const RlChassisState& state, bool strict_tilt) const {
   if (!state.imu_online) {
     return RlFault::kImuTimeout;
   }
@@ -201,7 +311,7 @@ RlFault RlChassisController::CheckSafety(const RlChassisState& state, bool start
   }
 
   const float up_z = Sanitize(state.up_in_body[2]);
-  const float min_up_z = starting ? params_.start_min_up_z : params_.run_min_up_z;
+  const float min_up_z = strict_tilt ? params_.start_min_up_z : params_.run_min_up_z;
   if (up_z < min_up_z) {
     return RlFault::kTiltExceeded;
   }
@@ -238,7 +348,6 @@ void RlChassisController::PushHistoryFrame(const std::array<float, kRlFullFrameD
     InitHistoryWithFrame(frame, frame_dim);
     return;
   }
-  // 最旧到最新排列 [t-4, t-3, t-2, t-1, t]：左移 4 帧，末尾写入当前帧
   std::memmove(obs_history_.data(), obs_history_.data() + frame_dim,
                (kRlHistoryLen - 1u) * frame_dim * sizeof(float));
   std::memcpy(obs_history_.data() + (kRlHistoryLen - 1u) * frame_dim, frame.data(),
@@ -246,14 +355,14 @@ void RlChassisController::PushHistoryFrame(const std::array<float, kRlFullFrameD
 }
 
 std::array<float, kRlNumHips> RlChassisController::ComputeHipTargets(
-    const std::array<float, kRlActionDim>& action) const {
+    const std::array<float, kRlActionDim>& action,
+    const std::array<float, kRlNumHips>& ref_hips) const {
   std::array<float, kRlNumHips> q_des{};
   for (std::size_t i = 0; i < kRlNumHips; ++i) {
-    const float raw = params_.nom_hips[i] + params_.hip_span * Clamp(Sanitize(action[i]), -1.0f, 1.0f);
+    const float raw = ref_hips[i] + params_.hip_span * Clamp(Sanitize(action[i]), -1.0f, 1.0f);
     q_des[i] = Clamp(raw, params_.hip_target_min, params_.hip_target_max);
   }
 
-  // 左右腿分别施加前后髋角差非对称限幅 (front - rear ∈ [-1.20, +1.10])
   for (std::size_t leg = 0; leg < 2; ++leg) {
     const std::size_t f_idx = 2u * leg;
     const std::size_t r_idx = 2u * leg + 1u;
@@ -269,40 +378,47 @@ std::array<float, kRlNumHips> RlChassisController::ComputeHipTargets(
 RlChassisOutput RlChassisController::Step(const RlChassisState& state,
                                           const RlChassisCommand& cmd, RlInferFn infer_fn,
                                           void* infer_ctx) {
-  RlChassisOutput out{};
-
-  // 1. 使能键松开：无条件进入零力矩安全态，同时清除历史锁存的故障（允许重新按住 L1 解锁）
   if (!cmd.enabled) {
-    mode_ = RlMode::kDisabled;
-    fault_ = RlFault::kNone;
-    history_initialized_ = false;
-    decimation_counter_ = 0;
-    soft_start_counter_ = 0;
-    last_action_.fill(0.0f);
-    out.mode = mode_;
-    out.fault = fault_;
+    Reset();
+    RlChassisOutput out{};
+    out.mode = RlMode::kDisabled;
+    out.fault = RlFault::kNone;
     return out;
   }
 
-  // 2. 故障锁存期间保持严格零力矩，直到操作手先松开使能键
   if (mode_ == RlMode::kFault) {
+    RlChassisOutput out{};
     out.mode = mode_;
     out.fault = fault_;
     return out;
   }
 
-  const bool starting = (mode_ == RlMode::kDisabled);
-  const RlFault safety_fault = CheckSafety(state, starting);
+  // 起身/软启动阶段执行较严格的倾角门限 (start_min_up_z)；进入 Active 后放宽至 run_min_up_z
+  const bool strict_tilt = (mode_ == RlMode::kDisabled || mode_ == RlMode::kSoftStart);
+  const RlFault safety_fault = CheckSafety(state, strict_tilt);
   if (safety_fault != RlFault::kNone) {
     mode_ = RlMode::kFault;
     fault_ = safety_fault;
+    RlChassisOutput out{};
     out.mode = mode_;
     out.fault = fault_;
     return out;
   }
 
-  // 3. 刚从 Disabled 进入使能：捕获起始关节角并重置 5 帧历史缓冲
-  if (starting) {
+  if (params_.standup_mode == StandupMode::kLegacyDirect) {
+    return StepLegacyDirect(state, cmd, infer_fn, infer_ctx);
+  }
+  if (IsLqrRoute(params_.standup_mode)) {
+    return StepLqrToRl(state, cmd, infer_fn, infer_ctx);
+  }
+  return StepRlUnified(state, cmd, infer_fn, infer_ctx);
+}
+
+RlChassisOutput RlChassisController::StepLegacyDirect(const RlChassisState& state,
+                                                      const RlChassisCommand& cmd,
+                                                      RlInferFn infer_fn, void* infer_ctx) {
+  RlChassisOutput out{};
+  if (mode_ == RlMode::kDisabled) {
     q_start_ = state.q_hip;
     last_action_.fill(0.0f);
     history_initialized_ = false;
@@ -311,7 +427,6 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
     mode_ = (params_.soft_start_steps > 0u) ? RlMode::kSoftStart : RlMode::kActive;
   }
 
-  // 4. 50 Hz 策略推理节拍（第 0 拍立即推理，此后每 policy_decimation 拍推理一次）
   if (decimation_counter_ == 0u) {
     std::array<float, kRlFullFrameDim> frame{};
     const std::size_t fdim = BuildSingleFrame(state, cmd, last_action_, frame);
@@ -322,14 +437,14 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
     }
 
     std::array<float, kRlActionDim> raw_action{};
-    if (infer_fn == nullptr || !infer_fn(infer_ctx, obs_history_.data(), fdim * kRlHistoryLen, raw_action)) {
+    if (infer_fn == nullptr ||
+        !infer_fn(infer_ctx, obs_history_.data(), fdim * kRlHistoryLen, raw_action)) {
       mode_ = RlMode::kFault;
       fault_ = RlFault::kInferenceFailed;
       out.mode = mode_;
       out.fault = fault_;
       return out;
     }
-
     for (std::size_t i = 0; i < kRlActionDim; ++i) {
       last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
     }
@@ -338,7 +453,6 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
   }
   decimation_counter_ = (decimation_counter_ + 1u) % params_.policy_decimation;
 
-  // 5. 软启动插值因子 alpha ∈ [0, 1]
   float alpha = 1.0f;
   if (mode_ == RlMode::kSoftStart) {
     ++soft_start_counter_;
@@ -351,24 +465,25 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
     }
   }
 
-  // 6. 500 Hz 内环关节目标角、阻抗参数与速度-力矩包络力矩计算
-  const std::array<float, kRlNumHips> rl_q_des = ComputeHipTargets(last_action_);
+  const std::array<float, kRlNumHips> rl_q_des =
+      ComputeHipTargets(last_action_, params_.actor_nom_hips);
   const float scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
+  const float dz_clamped = Clamp(Sanitize(cmd.dz), params_.min_cmd_dz, params_.max_cmd_dz);
+  const float ff_scale =
+      params_.height_scaled_hip_ff ? Clamp(1.0f - 2.4f * dz_clamped, 0.70f, 1.30f) : 1.0f;
+
   out.mode = mode_;
   out.fault = RlFault::kNone;
   out.soft_start_alpha = alpha;
   out.hip_kp = params_.hip_kp * scale;
   out.hip_kd = params_.hip_kd * scale;
 
-  const float dz_clamped = Clamp(Sanitize(cmd.dz), params_.min_cmd_dz, params_.max_cmd_dz);
-  const float ff_scale =
-      params_.height_scaled_hip_ff ? Clamp(1.0f - 2.4f * dz_clamped, 0.70f, 1.30f) : 1.0f;
-
   for (std::size_t i = 0; i < kRlNumHips; ++i) {
     const float q_des = (1.0f - alpha) * q_start_[i] + alpha * rl_q_des[i];
     const float ff = alpha * params_.hip_ff[i] * ff_scale;
     out.q_hip_target[i] = q_des;
-    out.tau_hip_ff[i] = Clamp(ff * scale, -params_.hw_hip_torque_limit, params_.hw_hip_torque_limit);
+    out.tau_hip_ff[i] =
+        Clamp(ff * scale, -params_.hw_hip_torque_limit, params_.hw_hip_torque_limit);
 
     const float tau_pd =
         ff + params_.hip_kp * (q_des - state.q_hip[i]) - params_.hip_kd * state.dq_hip[i];
@@ -415,6 +530,356 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
     out.tau_wheel[j] = tau_w * alpha * scale;
   }
 
+  return out;
+}
+
+RlChassisOutput RlChassisController::StepRlUnified(const RlChassisState& state,
+                                                   const RlChassisCommand& cmd,
+                                                   RlInferFn infer_fn, void* infer_ctx) {
+  RlChassisOutput out{};
+  if (mode_ == RlMode::kDisabled) {
+    q_start_ = state.q_hip;
+    last_action_.fill(0.0f);
+    history_initialized_ = false;
+    decimation_counter_ = 0;
+    standup_ticks_ = 0;
+    policy_steps_ = 0;
+    mode_ = RlMode::kSoftStart;
+  }
+
+  const float t = static_cast<float>(standup_ticks_) * params_.control_dt;
+  RlChassisCommand eff_cmd = cmd;
+  if (t < params_.crouch_hold_cmd_s) {
+    eff_cmd.vx = 0.0f;
+    eff_cmd.wz = 0.0f;
+    eff_cmd.dz = 0.0f;
+  }
+
+  // 50 Hz 策略推理（第 0 拍重复首帧填满 5 帧历史，保持与训练对齐）
+  if (decimation_counter_ == 0u) {
+    std::array<float, kRlFullFrameDim> frame{};
+    const std::size_t fdim = BuildSingleFrame(state, eff_cmd, last_action_, frame);
+    if (!history_initialized_) {
+      InitHistoryWithFrame(frame, fdim);
+    } else {
+      PushHistoryFrame(frame, fdim);
+    }
+
+    std::array<float, kRlActionDim> raw_action{};
+    if (infer_fn == nullptr ||
+        !infer_fn(infer_ctx, obs_history_.data(), fdim * kRlHistoryLen, raw_action)) {
+      mode_ = RlMode::kFault;
+      fault_ = RlFault::kInferenceFailed;
+      out.mode = mode_;
+      out.fault = fault_;
+      return out;
+    }
+    for (std::size_t i = 0; i < kRlActionDim; ++i) {
+      last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
+    }
+    ++policy_steps_;
+    out.policy_updated = true;
+  }
+  decimation_counter_ = (decimation_counter_ + 1u) % params_.policy_decimation;
+
+  // Route 1 收腿自主起身光滑轨迹（REMOTE_DS5_INTEGRATION.md actorTorque）
+  const float u = (params_.crouch_ramp_s > 0.0f) ? Unit(t / params_.crouch_ramp_s) : 1.0f;
+  const float s = SmoothStep(u);
+  const float fade = (params_.wheel_assist_fade_s > 0.0f)
+                         ? Unit((params_.crouch_grace_s - t) / params_.wheel_assist_fade_s)
+                         : 0.0f;
+
+  std::array<float, kRlNumHips> ref{};
+  for (std::size_t i = 0; i < kRlNumHips; ++i) {
+    ref[i] = (1.0f - s) * q_start_[i] + s * params_.actor_nom_hips[i];
+  }
+  const std::array<float, kRlNumHips> target = ComputeHipTargets(last_action_, ref);
+
+  const float dh = Clamp(Sanitize(eff_cmd.dz), params_.min_cmd_dz, params_.max_cmd_dz);
+  const float dh_scale = Clamp(1.0f - 2.4f * dh, 0.70f, 1.30f);
+  const float scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
+
+  const float kd = params_.hip_kd * (0.24f + 0.76f * s * s * s);
+  const float lift = 5.0f + 14.0f * Unit(u / 0.18f);
+  const float release_blend = Unit(10.0f * s - 9.0f);
+
+  if (t >= params_.crouch_grace_s) {
+    mode_ = RlMode::kActive;
+  } else {
+    mode_ = RlMode::kSoftStart;
+  }
+
+  out.mode = mode_;
+  out.fault = RlFault::kNone;
+  out.soft_start_alpha = s;
+  out.hip_kp = params_.hip_kp * scale;
+  out.hip_kd = kd * scale;
+
+  for (std::size_t i = 0; i < kRlNumHips; ++i) {
+    float cap = params_.model_hip_peak_torque *
+                Unit(1.0f - std::fabs(Sanitize(state.dq_hip[i])) / params_.model_hip_no_load_speed);
+    cap -= (1.0f - release_blend) * std::max(0.0f, cap - lift);
+    const float max_tau = std::min(cap, params_.hw_hip_torque_limit);
+    const float bias = params_.hip_ff[i] * dh_scale * (0.35f + 0.65f * s);
+    const float tau_pd =
+        bias + params_.hip_kp * (target[i] - state.q_hip[i]) - kd * state.dq_hip[i];
+
+    out.q_hip_target[i] = target[i];
+    out.tau_hip_ff[i] = Clamp(bias * scale, -max_tau, max_tau);
+    out.tau_hip[i] = Clamp(tau_pd, -max_tau, max_tau) * scale;
+  }
+
+  const float assist =
+      params_.wheel_assist_kp *
+          (-Sanitize(state.up_in_body[0]) - params_.wheel_assist_pitch_bias * (1.0f - s)) +
+      params_.wheel_assist_kd * Sanitize(state.gyro_body[1]) +
+      params_.wheel_assist_dw_gain *
+          (Sanitize(state.dq_wheel[0]) + Sanitize(state.dq_wheel[1]));
+
+  for (std::size_t j = 0; j < kRlNumWheels; ++j) {
+    const float env_cap =
+        params_.model_wheel_peak_torque *
+        Unit(1.0f - std::fabs(Sanitize(state.dq_wheel[j])) / params_.model_wheel_no_load_speed);
+    const float max_w = std::min(env_cap, params_.hw_wheel_torque_limit);
+    const float raw_w =
+        params_.model_wheel_cmd_scale * last_action_[kRlNumHips + j] + fade * assist;
+    out.tau_wheel[j] = Clamp(raw_w, -max_w, max_w) * scale;
+  }
+
+  ++standup_ticks_;
+  return out;
+}
+
+RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
+                                                 const RlChassisCommand& cmd,
+                                                 RlInferFn infer_fn, void* infer_ctx) {
+  RlChassisOutput out{};
+  const bool headless = (params_.model_kind == RlModelKind::kChassisOnly) ||
+                        IsHeadlessMode(params_.standup_mode);
+
+  if (mode_ == RlMode::kDisabled) {
+    q_start_ = state.q_hip;
+    last_action_.fill(0.0f);
+    history_initialized_ = false;
+    decimation_counter_ = 0;
+    standup_ticks_ = 0;
+    policy_steps_ = 0;
+    in_blend_ = false;
+    blend_elapsed_ = 0.0f;
+
+    LqrStandupParams lp{};
+    lp.headless = headless;
+    lp.ramp_s = static_cast<double>(params_.lqr_ramp_s > 0.0f ? params_.lqr_ramp_s : 1.15f);
+    lp.delay_s = static_cast<double>(Clamp(Sanitize(params_.lqr_delay_s), 0.0f, 0.020f));
+    lqr_.Reset(lp);
+    walk_history_.Reset(headless);
+    lqr_out_ = LqrStandupOutput{};
+    mode_ = RlMode::kSoftStart;
+  }
+
+  // 一旦完成 0.20s 混合并进入 kActive，按标准 50 Hz RL 行走执行
+  if (mode_ == RlMode::kActive) {
+    if (decimation_counter_ == 0u) {
+      std::array<float, kRlFullFrameDim> frame{};
+      const std::size_t fdim = BuildSingleFrame(state, cmd, last_action_, frame);
+      if (!history_initialized_) {
+        InitHistoryWithFrame(frame, fdim);
+      } else {
+        PushHistoryFrame(frame, fdim);
+      }
+      std::array<float, kRlActionDim> raw_action{};
+      if (infer_fn == nullptr ||
+          !infer_fn(infer_ctx, obs_history_.data(), fdim * kRlHistoryLen, raw_action)) {
+        mode_ = RlMode::kFault;
+        fault_ = RlFault::kInferenceFailed;
+        out.mode = mode_;
+        out.fault = fault_;
+        return out;
+      }
+      for (std::size_t i = 0; i < kRlActionDim; ++i) {
+        last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
+      }
+      ++policy_steps_;
+      out.policy_updated = true;
+    }
+    decimation_counter_ = (decimation_counter_ + 1u) % params_.policy_decimation;
+
+    const std::array<float, kRlNumHips> target =
+        ComputeHipTargets(last_action_, params_.actor_nom_hips);
+    const float dh = Clamp(Sanitize(cmd.dz), params_.min_cmd_dz, params_.max_cmd_dz);
+    const float dh_scale = Clamp(1.0f - 2.4f * dh, 0.70f, 1.30f);
+    const float scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
+
+    out.mode = RlMode::kActive;
+    out.fault = RlFault::kNone;
+    out.soft_start_alpha = 1.0f;
+    out.hip_kp = params_.hip_kp * scale;
+    out.hip_kd = params_.hip_kd * scale;
+
+    for (std::size_t i = 0; i < kRlNumHips; ++i) {
+      const float env_cap =
+          params_.model_hip_peak_torque *
+          Unit(1.0f - std::fabs(Sanitize(state.dq_hip[i])) / params_.model_hip_no_load_speed);
+      const float max_tau = std::min(env_cap, params_.hw_hip_torque_limit);
+      const float bias = params_.hip_ff[i] * dh_scale;
+      const float tau_pd =
+          bias + params_.hip_kp * (target[i] - state.q_hip[i]) - params_.hip_kd * state.dq_hip[i];
+      out.q_hip_target[i] = target[i];
+      out.tau_hip_ff[i] = Clamp(bias * scale, -max_tau, max_tau);
+      out.tau_hip[i] = Clamp(tau_pd, -max_tau, max_tau) * scale;
+    }
+
+    for (std::size_t j = 0; j < kRlNumWheels; ++j) {
+      const float env_cap =
+          params_.model_wheel_peak_torque *
+          Unit(1.0f - std::fabs(Sanitize(state.dq_wheel[j])) / params_.model_wheel_no_load_speed);
+      const float max_w = std::min(env_cap, params_.hw_wheel_torque_limit);
+      out.tau_wheel[j] =
+          Clamp(params_.model_wheel_cmd_scale * last_action_[kRlNumHips + j], -max_w, max_w) *
+          scale;
+    }
+    return out;
+  }
+
+  // Route 2 起身（200 Hz LQR: 500 Hz 下在 mod10 == {0,3,5,8} 处执行，步长 4ms/6ms 交替）
+  const std::uint32_t mod10 = standup_ticks_ % 10u;
+  double lqr_dt = 0.0;
+  if (mod10 == 0u || mod10 == 5u) {
+    lqr_dt = 0.004;
+  } else if (mod10 == 3u || mod10 == 8u) {
+    lqr_dt = 0.006;
+  }
+
+  const std::array<double, 3> up_d{state.up_in_body[0], state.up_in_body[1], state.up_in_body[2]};
+  const std::array<double, 3> gyro_d{state.gyro_body[0], state.gyro_body[1], state.gyro_body[2]};
+  const std::array<double, 4> q_d{state.q_hip[0], state.q_hip[1], state.q_hip[2], state.q_hip[3]};
+  const std::array<double, 4> dq_d{
+      state.dq_hip[0], state.dq_hip[1], state.dq_hip[2], state.dq_hip[3]};
+  const std::array<double, 2> dw_d{state.dq_wheel[0], state.dq_wheel[1]};
+
+  if (lqr_dt > 0.0) {
+    lqr_out_ = lqr_.Step(up_d, gyro_d, q_d, dq_d, dw_d, lqr_dt);
+    if (!lqr_out_.valid) {
+      mode_ = RlMode::kFault;
+      fault_ = RlFault::kInferenceFailed;
+      out.mode = mode_;
+      out.fault = fault_;
+      return out;
+    }
+  }
+
+  const float standup_elapsed_s = static_cast<float>(standup_ticks_) * params_.control_dt;
+  if (!in_blend_ && params_.standup_timeout_s > 0.0f &&
+      standup_elapsed_s > params_.standup_timeout_s) {
+    mode_ = RlMode::kFault;
+    fault_ = RlFault::kStandupTimeout;
+    out.mode = mode_;
+    out.fault = fault_;
+    return out;
+  }
+
+  // 每 20 ms（50 Hz，mod10 == 0）推送观测历史；就绪后运行 ONNX/W8A16 并开启 0.20s 平滑交接
+  if (mod10 == 0u) {
+    const bool hist_full = walk_history_.Push(
+        up_d, gyro_d, q_d, dq_d, dw_d,
+        headless ? 0.0 : static_cast<double>(state.gimbal_yaw),
+        headless ? 0.0 : static_cast<double>(state.gimbal_pitch),
+        headless ? 0.0 : static_cast<double>(state.gimbal_yaw_rate),
+        0.0, 0.0, 0.0);
+
+    if (!in_blend_) {
+      if (lqr_out_.ready_for_rl_walk && hist_full) {
+        std::array<float, kRlActionDim> raw_action{};
+        if (infer_fn == nullptr ||
+            !infer_fn(infer_ctx, walk_history_.Obs().data(), kLqrObsDim, raw_action)) {
+          mode_ = RlMode::kFault;
+          fault_ = RlFault::kInferenceFailed;
+          out.mode = mode_;
+          out.fault = fault_;
+          return out;
+        }
+        std::array<double, kRlActionDim> a_d{};
+        for (std::size_t i = 0; i < kRlActionDim; ++i) {
+          last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
+          a_d[i] = static_cast<double>(last_action_[i]);
+        }
+        walk_history_.SetLastAction(a_d);
+        in_blend_ = true;
+        blend_elapsed_ = 0.0f;
+        ++policy_steps_;
+        out.policy_updated = true;
+      } else {
+        walk_history_.RecordApplied(lqr_out_.tau_chassis, q_d, dq_d);
+      }
+    } else {
+      std::array<float, kRlActionDim> raw_action{};
+      if (infer_fn == nullptr ||
+          !infer_fn(infer_ctx, walk_history_.Obs().data(), kLqrObsDim, raw_action)) {
+        mode_ = RlMode::kFault;
+        fault_ = RlFault::kInferenceFailed;
+        out.mode = mode_;
+        out.fault = fault_;
+        return out;
+      }
+      std::array<double, kRlActionDim> a_d{};
+      for (std::size_t i = 0; i < kRlActionDim; ++i) {
+        last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
+        a_d[i] = static_cast<double>(last_action_[i]);
+      }
+      walk_history_.SetLastAction(a_d);
+      ++policy_steps_;
+      out.policy_updated = true;
+    }
+  }
+
+  std::array<double, kRlActionDim> cmd_tau = lqr_out_.tau_chassis;
+  if (in_blend_) {
+    std::array<double, kRlActionDim> a_d{};
+    for (std::size_t i = 0; i < kRlActionDim; ++i) {
+      a_d[i] = static_cast<double>(last_action_[i]);
+    }
+    const auto walk_tau = ComputeLqrActorTorque(a_d, q_d, dq_d, dw_d, 0.0, headless);
+    cmd_tau = BlendStandAndWalk(
+        lqr_out_.tau_chassis, walk_tau, static_cast<double>(blend_elapsed_), dq_d, dw_d,
+        static_cast<double>(params_.lqr_blend_s));
+  }
+
+  const float scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
+  out.mode = RlMode::kSoftStart;
+  out.fault = RlFault::kNone;
+  out.force_pure_torque = true;
+  out.lqr_ready_for_walk = lqr_out_.ready_for_rl_walk;
+  out.lqr_blending = in_blend_;
+  out.soft_start_alpha = in_blend_
+                             ? SmoothStep(blend_elapsed_ /
+                                          (params_.lqr_blend_s > 0.0f ? params_.lqr_blend_s : 0.20f))
+                             : Unit(standup_elapsed_s /
+                                    (params_.lqr_ramp_s > 0.0f ? params_.lqr_ramp_s : 1.15f));
+  for (std::size_t i = 0; i < kRlNumHips; ++i) {
+    out.q_hip_target[i] = static_cast<float>(lqr_out_.q_ref_hip[i]);
+    out.tau_hip_ff[i] = 0.0f;
+    out.tau_hip[i] = Clamp(static_cast<float>(cmd_tau[i]), -params_.hw_hip_torque_limit,
+                           params_.hw_hip_torque_limit) *
+                     scale;
+  }
+  for (std::size_t j = 0; j < kRlNumWheels; ++j) {
+    out.tau_wheel[j] = Clamp(static_cast<float>(cmd_tau[kRlNumHips + j]),
+                             -params_.hw_wheel_torque_limit, params_.hw_wheel_torque_limit) *
+                       scale;
+  }
+
+  ++standup_ticks_;
+  if (in_blend_) {
+    blend_elapsed_ += params_.control_dt;
+    if (blend_elapsed_ >= params_.lqr_blend_s) {
+      in_blend_ = false;
+      mode_ = RlMode::kActive;
+      std::memcpy(obs_history_.data(), walk_history_.Obs().data(),
+                  kLqrObsDim * sizeof(float));
+      history_initialized_ = true;
+      decimation_counter_ = standup_ticks_ % params_.policy_decimation;
+    }
+  }
   return out;
 }
 

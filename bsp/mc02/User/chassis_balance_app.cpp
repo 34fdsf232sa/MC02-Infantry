@@ -38,6 +38,7 @@ void FmtFixed(char* buf, std::size_t n, float val, int decimals = 2) {
   int scale = 100;
   if (decimals == 1) scale = 10;
   if (decimals == 3) scale = 1000;
+  if (decimals == 4) scale = 10000;
   const int scaled = static_cast<int>(std::lround(val * static_cast<float>(scale)));
   const bool neg = scaled < 0;
   const int mag = neg ? -scaled : scaled;
@@ -45,6 +46,8 @@ void FmtFixed(char* buf, std::size_t n, float val, int decimals = 2) {
     std::snprintf(buf, n, "%s%d.%01d", neg ? "-" : "", mag / 10, mag % 10);
   } else if (decimals == 3) {
     std::snprintf(buf, n, "%s%d.%03d", neg ? "-" : "", mag / 1000, mag % 1000);
+  } else if (decimals == 4) {
+    std::snprintf(buf, n, "%s%d.%04d", neg ? "-" : "", mag / 10000, mag % 10000);
   } else {
     std::snprintf(buf, n, "%s%d.%02d", neg ? "-" : "", mag / 100, mag % 100);
   }
@@ -90,7 +93,7 @@ std::size_t ResolveHipBus(const HipMotorFeedbackSlot& slot, bool seen_ok, std::u
 }  // namespace
 
 ChassisBalanceApp::ChassisBalanceApp()
-    : controller_(control::PresetRlChassisParams(control::RlModelKind::kFullVehicle)) {
+    : controller_(control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless)) {
   spi_mutex_ = xSemaphoreCreateMutexStatic(&spi_mutex_buf_);
   ctrl_mutex_ = xSemaphoreCreateMutexStatic(&ctrl_mutex_buf_);
 }
@@ -628,7 +631,9 @@ void ChassisBalanceApp::SendActiveControl(const control::RlChassisOutput& out) {
     }
     drivers::MitCommand cmd{};
     const float sgn = hip_signs_[k] >= 0.0f ? 1.0f : -1.0f;
-    if (mit_exec_mode_ == MitExecMode::kImpedance) {
+    const bool use_pure_torque =
+        out.force_pure_torque || (mit_exec_mode_ == MitExecMode::kPureTorque);
+    if (!use_pure_torque) {
       cmd.position = hip_zero_offsets_[k] + sgn * out.q_hip_target[k];
       cmd.velocity = 0.0f;
       cmd.kp = out.hip_kp;
@@ -1360,26 +1365,63 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
-      const control::RlModelKind target = ((cmd.arg_u8 & 0x01U) != 0U)
-                                              ? control::RlModelKind::kFullVehicle
-                                              : control::RlModelKind::kChassisOnly;
+      const bool full = (cmd.arg_u8 & 0x01U) != 0U;
       const MitExecMode mit_target = ((cmd.arg_u8 & 0x02U) != 0U) ? MitExecMode::kPureTorque
                                                                   : MitExecMode::kImpedance;
-      if (!policy_runner_.Ready(target)) {
+      const bool lqr_route = (cmd.arg_u8 & 0x04U) != 0U;
+      const bool legacy_direct = (cmd.arg_u8 & 0x08U) != 0U;
+      control::StandupMode standup_target = control::StandupMode::kRlUnifiedHeadless;
+      if (legacy_direct) {
+        standup_target = control::StandupMode::kLegacyDirect;
+      } else if (lqr_route) {
+        standup_target =
+            full ? control::StandupMode::kLqrToRlFull : control::StandupMode::kLqrHeadless;
+      } else {
+        standup_target =
+            full ? control::StandupMode::kRlUnifiedFull : control::StandupMode::kRlUnifiedHeadless;
+      }
+      auto p = control::PresetRlChassisParams(standup_target);
+      if (!policy_runner_.Ready(p.model_kind)) {
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
       if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-        const float prev_scale = controller_.TorqueScale();
-        auto p = control::PresetRlChassisParams(target);
-        p.torque_scale = prev_scale;
+        p.torque_scale = controller_.TorqueScale();
         controller_.SetParams(p);
         mit_exec_mode_ = mit_target;
         xSemaphoreGive(ctrl_mutex_);
       }
       ack_out = ds5_remote::Receiver::EncodeAck(
           cmd.seq, cmd.cmd_id, DS5_ACK_OK,
-          {static_cast<std::int16_t>(target), static_cast<std::int16_t>(mit_target), 0, 0});
+          {static_cast<std::int16_t>(p.model_kind), static_cast<std::int16_t>(mit_target),
+           static_cast<std::int16_t>(standup_target), 0});
+      return true;
+    }
+
+    case DS5_ACT_SET_STANDUP_MODE: {
+      if (armed_.load(std::memory_order_acquire)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
+      if (cmd.arg_u8 > static_cast<std::uint8_t>(control::StandupMode::kLegacyDirect)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_INVALID_ARG);
+        return true;
+      }
+      const auto standup_target = static_cast<control::StandupMode>(cmd.arg_u8);
+      auto p = control::PresetRlChassisParams(standup_target);
+      if (!policy_runner_.Ready(p.model_kind)) {
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
+        return true;
+      }
+      if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+        p.torque_scale = controller_.TorqueScale();
+        controller_.SetParams(p);
+        xSemaphoreGive(ctrl_mutex_);
+      }
+      ack_out = ds5_remote::Receiver::EncodeAck(
+          cmd.seq, cmd.cmd_id, DS5_ACK_OK,
+          {static_cast<std::int16_t>(standup_target), static_cast<std::int16_t>(p.model_kind),
+           0, 0});
       return true;
     }
 
@@ -1550,26 +1592,40 @@ Ds5FeedbackHint ChassisBalanceApp::GetDs5FeedbackHint(
 void ChassisBalanceApp::PrintStatus() {
   using LibXR::STDIO;
   const TelemetrySnapshot t = CopyTelemetry();
+  control::RlChassisParams params = controller_.Params();
+  MitExecMode mit_mode = mit_exec_mode_;
+  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+    params = controller_.Params();
+    mit_mode = mit_exec_mode_;
+    xSemaphoreGive(ctrl_mutex_);
+  }
   const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
-  const auto kind = controller_.Params().model_kind;
+  const auto kind = params.model_kind;
   const PolicyStats& ps = policy_runner_.Stats(kind);
-  const auto& nom = controller_.Params().nom_hips;
+  const auto& nom = params.nom_hips;
 
-  char scale_s[16];
-  FmtFixed(scale_s, sizeof(scale_s), controller_.TorqueScale(), 2);
+  char scale_s[16], hip_lim_s[16], upz_s[16], to_s[16], delay_s[16];
+  FmtFixed(scale_s, sizeof(scale_s), params.torque_scale, 2);
+  FmtFixed(hip_lim_s, sizeof(hip_lim_s), params.hw_hip_torque_limit, 1);
+  FmtFixed(upz_s, sizeof(upz_s), params.start_min_up_z, 3);
+  FmtFixed(to_s, sizeof(to_s), params.standup_timeout_s, 1);
+  FmtFixed(delay_s, sizeof(delay_s), params.lqr_delay_s, 4);
   const unsigned stack_free_words =
       task_handle_ ? static_cast<unsigned>(uxTaskGetStackHighWaterMark(task_handle_)) : 0U;
 
   STDIO::Printf<"=== RL 底盘平衡状态 ===\r\n">();
-  STDIO::Printf<"  模型: %s | init=%d | 推理: %lu次 (失败%lu) 耗时 last=%luus max=%luus\r\n">(
-      control::RlModelKindName(kind), ps.initialized ? 1 : 0,
-      static_cast<unsigned long>(ps.run_count), static_cast<unsigned long>(ps.fail_count),
-      static_cast<unsigned long>(ps.last_us), static_cast<unsigned long>(ps.max_us));
+  STDIO::Printf<"  模型: %s | 站起路由: %s | init=%d | 推理: %lu次 (失败%lu) last=%luus max=%luus\r\n">(
+      control::RlModelKindName(kind), control::StandupModeName(params.standup_mode),
+      ps.initialized ? 1 : 0, static_cast<unsigned long>(ps.run_count),
+      static_cast<unsigned long>(ps.fail_count), static_cast<unsigned long>(ps.last_us),
+      static_cast<unsigned long>(ps.max_us));
   STDIO::Printf<"  状态: armed=%d hw_en=%d mode=%s fault=%s | MIT=%s scale=%s | loop=%luHz stack余=%uW\r\n">(
       armed_.load(std::memory_order_relaxed) ? 1 : 0, t.motors_hw_enabled ? 1 : 0,
       control::RlModeName(t.out.mode), control::RlFaultName(t.out.fault),
-      mit_exec_mode_ == MitExecMode::kImpedance ? "imp(20kHz)" : "tau(纯力矩)", scale_s,
+      mit_mode == MitExecMode::kImpedance ? "imp(20kHz)" : "tau(纯力矩)", scale_s,
       static_cast<unsigned long>(t.loop_hz), stack_free_words);
+  STDIO::Printf<"  调参: hip_lim=%sNm start_min_up_z=%s timeout=%ss lqr_delay=%ss\r\n">(
+      hip_lim_s, upz_s, to_s, delay_s);
   LibXR::Thread::Sleep(2);
 
   char r_s[16], p_s[16], y_s[16], ux_s[16], uy_s[16], uz_s[16], gx_s[16], gy_s[16], gz_s[16];
@@ -1743,6 +1799,221 @@ int ChassisBalanceApp::CmdModel(int argc, char** argv) {
     xSemaphoreGive(ctrl_mutex_);
   }
   STDIO::Printf<"已切换为 %s\r\n">(control::RlModelKindName(target));
+  return 0;
+}
+
+int ChassisBalanceApp::CmdMode(int argc, char** argv) {
+  using LibXR::STDIO;
+  if (argc < 3) {
+    control::StandupMode cur = controller_.Params().standup_mode;
+    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+      cur = controller_.Params().standup_mode;
+      xSemaphoreGive(ctrl_mutex_);
+    }
+    STDIO::Printf<"当前站起模式: %s (用法: rl mode [rl_headless|lqr_headless|rl_full|lqr_full|direct])\r\n">(
+        control::StandupModeName(cur));
+    return 0;
+  }
+  if (armed_.load(std::memory_order_acquire)) {
+    STDIO::Printf<"请先执行 rl stop 再切换站起模式\r\n">();
+    return 1;
+  }
+  const std::string_view m(argv[2]);
+  control::StandupMode target = control::StandupMode::kRlUnifiedHeadless;
+  if (m == "rl_headless") {
+    target = control::StandupMode::kRlUnifiedHeadless;
+  } else if (m == "lqr_headless") {
+    target = control::StandupMode::kLqrHeadless;
+  } else if (m == "rl_full") {
+    target = control::StandupMode::kRlUnifiedFull;
+  } else if (m == "lqr_full") {
+    target = control::StandupMode::kLqrToRlFull;
+  } else if (m == "direct") {
+    target = control::StandupMode::kLegacyDirect;
+  } else {
+    STDIO::Printf<"未知模式 '%s'，可选 rl_headless|lqr_headless|rl_full|lqr_full|direct\r\n">(argv[2]);
+    return 1;
+  }
+
+  auto p = control::PresetRlChassisParams(target);
+  if (!policy_runner_.Ready(p.model_kind)) {
+    STDIO::Printf<"目标模型 %s 未就绪\r\n">(control::RlModelKindName(p.model_kind));
+    return 1;
+  }
+  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    p.torque_scale = controller_.TorqueScale();
+    controller_.SetParams(p);
+    xSemaphoreGive(ctrl_mutex_);
+  }
+  STDIO::Printf<"已切换站起模式: %s (模型=%s)\r\n">(
+      control::StandupModeName(target), control::RlModelKindName(p.model_kind));
+  return 0;
+}
+
+int ChassisBalanceApp::CmdTune(int argc, char** argv) {
+  using LibXR::STDIO;
+  if (argc < 3) {
+    control::RlChassisParams p = controller_.Params();
+    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+      p = controller_.Params();
+      xSemaphoreGive(ctrl_mutex_);
+    }
+    char kp_s[16], kd_s[16], sc_s[16], hl_s[16], wl_s[16], to_s[16], dl_s[16], uz_s[16];
+    FmtFixed(kp_s, sizeof(kp_s), p.hip_kp, 2);
+    FmtFixed(kd_s, sizeof(kd_s), p.hip_kd, 2);
+    FmtFixed(sc_s, sizeof(sc_s), p.torque_scale, 2);
+    FmtFixed(hl_s, sizeof(hl_s), p.hw_hip_torque_limit, 2);
+    FmtFixed(wl_s, sizeof(wl_s), p.hw_wheel_torque_limit, 3);
+    FmtFixed(to_s, sizeof(to_s), p.standup_timeout_s, 2);
+    FmtFixed(dl_s, sizeof(dl_s), p.lqr_delay_s, 4);
+    FmtFixed(uz_s, sizeof(uz_s), p.start_min_up_z, 3);
+    STDIO::Printf<"RL 调参: kp=%s kd=%s scale=%s hip_lim=%s whl_lim=%s timeout=%s lqr_delay=%s start_up_z=%s\r\n">(
+        kp_s, kd_s, sc_s, hl_s, wl_s, to_s, dl_s, uz_s);
+    return 0;
+  }
+
+  const std::string_view key(argv[2]);
+  if (argc < 4) {
+    STDIO::Printf<"用法: rl tune <kp|kd|scale|hip_lim|whl_lim|timeout|lqr_delay|start_up_z> <val>\r\n">();
+    return 1;
+  }
+  if (armed_.load(std::memory_order_acquire)) {
+    STDIO::Printf<"请先执行 rl stop 再修改调参\r\n">();
+    return 1;
+  }
+
+  char* end = nullptr;
+  const float val = std::strtof(argv[3], &end);
+  if (end == argv[3] || end == nullptr || *end != '\0' || !std::isfinite(val)) {
+    STDIO::Printf<"无效数值 '%s'\r\n">(argv[3]);
+    return 1;
+  }
+
+  float lo = 0.0f;
+  float hi = 0.0f;
+  int decimals = 2;
+  if (key == "kp") {
+    lo = 0.0f;
+    hi = 300.0f;
+  } else if (key == "kd") {
+    lo = 0.0f;
+    hi = 15.0f;
+  } else if (key == "scale") {
+    lo = 0.0f;
+    hi = 1.0f;
+  } else if (key == "hip_lim") {
+    lo = 0.0f;
+    hi = 26.0f;
+  } else if (key == "whl_lim") {
+    lo = 0.0f;
+    hi = 4.2f;
+    decimals = 3;
+  } else if (key == "timeout") {
+    lo = 0.0f;
+    hi = 30.0f;
+  } else if (key == "lqr_delay") {
+    lo = 0.0f;
+    hi = 0.02f;
+    decimals = 4;
+  } else if (key == "start_up_z") {
+    lo = 0.5f;
+    hi = 1.0f;
+    decimals = 3;
+  } else {
+    STDIO::Printf<"未知参数 '%s'，可选 kp|kd|scale|hip_lim|whl_lim|timeout|lqr_delay|start_up_z\r\n">(argv[2]);
+    return 1;
+  }
+
+  if (val < lo || val > hi) {
+    char lo_s[16], hi_s[16];
+    FmtFixed(lo_s, sizeof(lo_s), lo, decimals);
+    FmtFixed(hi_s, sizeof(hi_s), hi, decimals);
+    STDIO::Printf<"参数 %s 越界，允许范围 [%s, %s]\r\n">(argv[2], lo_s, hi_s);
+    return 1;
+  }
+
+  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    auto& p = controller_.MutableParams();
+    if (key == "kp") p.hip_kp = val;
+    else if (key == "kd") p.hip_kd = val;
+    else if (key == "scale") p.torque_scale = val;
+    else if (key == "hip_lim") p.hw_hip_torque_limit = val;
+    else if (key == "whl_lim") p.hw_wheel_torque_limit = val;
+    else if (key == "timeout") p.standup_timeout_s = val;
+    else if (key == "lqr_delay") p.lqr_delay_s = val;
+    else if (key == "start_up_z") p.start_min_up_z = val;
+    controller_.Reset();
+    xSemaphoreGive(ctrl_mutex_);
+  }
+
+  char val_s[16];
+  FmtFixed(val_s, sizeof(val_s), val, decimals);
+  STDIO::Printf<"已更新 %s=%s\r\n">(argv[2], val_s);
+  return 0;
+}
+
+int ChassisBalanceApp::CmdDump() {
+  using LibXR::STDIO;
+  const TelemetrySnapshot t = CopyTelemetry();
+  control::RlChassisParams p = controller_.Params();
+  MitExecMode mit_mode = mit_exec_mode_;
+  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+    p = controller_.Params();
+    mit_mode = mit_exec_mode_;
+    xSemaphoreGive(ctrl_mutex_);
+  }
+  const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+  const PolicyStats& ps = policy_runner_.Stats(p.model_kind);
+
+  char r_s[16], p_s[16], y_s[16], ux_s[16], uy_s[16], uz_s[16];
+  char gx_s[16], gy_s[16], gz_s[16];
+  char q0[16], q1[16], q2[16], q3[16], t0[16], t1[16], t2[16], t3[16];
+  char w0[16], w1[16], tw0[16], tw1[16], vx_s[16], wz_s[16], dz_s[16], sc_s[16];
+
+  FmtFixed(r_s, sizeof(r_s), t.imu.rpy.roll * kRadToDeg, 2);
+  FmtFixed(p_s, sizeof(p_s), t.imu.rpy.pitch * kRadToDeg, 2);
+  FmtFixed(y_s, sizeof(y_s), t.imu.rpy.yaw * kRadToDeg, 2);
+  FmtFixed(ux_s, sizeof(ux_s), t.imu.up_in_body[0], 4);
+  FmtFixed(uy_s, sizeof(uy_s), t.imu.up_in_body[1], 4);
+  FmtFixed(uz_s, sizeof(uz_s), t.imu.up_in_body[2], 4);
+  FmtFixed(gx_s, sizeof(gx_s), t.imu.gyro_body[0], 3);
+  FmtFixed(gy_s, sizeof(gy_s), t.imu.gyro_body[1], 3);
+  FmtFixed(gz_s, sizeof(gz_s), t.imu.gyro_body[2], 3);
+  FmtFixed(q0, sizeof(q0), t.state.q_hip[0], 3);
+  FmtFixed(q1, sizeof(q1), t.state.q_hip[1], 3);
+  FmtFixed(q2, sizeof(q2), t.state.q_hip[2], 3);
+  FmtFixed(q3, sizeof(q3), t.state.q_hip[3], 3);
+  FmtFixed(t0, sizeof(t0), t.out.tau_hip[0], 2);
+  FmtFixed(t1, sizeof(t1), t.out.tau_hip[1], 2);
+  FmtFixed(t2, sizeof(t2), t.out.tau_hip[2], 2);
+  FmtFixed(t3, sizeof(t3), t.out.tau_hip[3], 2);
+  FmtFixed(w0, sizeof(w0), t.state.dq_wheel[0], 2);
+  FmtFixed(w1, sizeof(w1), t.state.dq_wheel[1], 2);
+  FmtFixed(tw0, sizeof(tw0), t.out.tau_wheel[0], 3);
+  FmtFixed(tw1, sizeof(tw1), t.out.tau_wheel[1], 3);
+  FmtFixed(vx_s, sizeof(vx_s), t.cmd.vx, 3);
+  FmtFixed(wz_s, sizeof(wz_s), t.cmd.wz, 3);
+  FmtFixed(dz_s, sizeof(dz_s), t.cmd.dz, 4);
+  FmtFixed(sc_s, sizeof(sc_s), p.torque_scale, 2);
+
+  STDIO::Printf<"{\"uptime_ms\":%lu,\"standup_mode\":\"%s\",\"rl_mode\":%u,\"rl_mode_name\":\"%s\",\"rl_fault\":%u,\"rl_fault_name\":\"%s\"">(
+      static_cast<unsigned long>(now_ms), control::StandupModeName(p.standup_mode),
+      static_cast<unsigned>(t.out.mode), control::RlModeName(t.out.mode),
+      static_cast<unsigned>(t.out.fault), control::RlFaultName(t.out.fault));
+  STDIO::Printf<",\"armed\":%d,\"hw_enabled\":%d,\"imu_online\":%d,\"hips_online\":%d,\"wheels_online\":%d,\"full_model\":%d,\"mit_pure_torque\":%d">(
+      armed_.load(std::memory_order_relaxed) ? 1 : 0, t.motors_hw_enabled ? 1 : 0,
+      t.state.imu_online ? 1 : 0, t.state.hips_online ? 1 : 0, t.state.wheels_online ? 1 : 0,
+      p.model_kind == control::RlModelKind::kFullVehicle ? 1 : 0,
+      mit_mode == MitExecMode::kPureTorque ? 1 : 0);
+  STDIO::Printf<",\"roll_deg\":%s,\"pitch_deg\":%s,\"yaw_deg\":%s,\"up_x\":%s,\"up_y\":%s,\"up_z\":%s">(
+      r_s, p_s, y_s, ux_s, uy_s, uz_s);
+  STDIO::Printf<",\"gyro_x_rad_s\":%s,\"gyro_y_rad_s\":%s,\"gyro_z_rad_s\":%s,\"q_hip_lf_rad\":%s,\"q_hip_lr_rad\":%s,\"q_hip_rf_rad\":%s,\"q_hip_rr_rad\":%s">(
+      gx_s, gy_s, gz_s, q0, q1, q2, q3);
+  STDIO::Printf<",\"tau_hip_lf_nm\":%s,\"tau_hip_lr_nm\":%s,\"tau_hip_rf_nm\":%s,\"tau_hip_rr_nm\":%s,\"dq_wheel_l_rad_s\":%s,\"dq_wheel_r_rad_s\":%s">(
+      t0, t1, t2, t3, w0, w1);
+  STDIO::Printf<",\"tau_wheel_l_nm\":%s,\"tau_wheel_r_nm\":%s,\"cmd_vx_mps\":%s,\"cmd_wz_rad_s\":%s,\"cmd_dz_m\":%s,\"torque_scale\":%s,\"loop_hz\":%lu,\"infer_last_us\":%lu,\"infer_max_us\":%lu}\r\n">(
+      tw0, tw1, vx_s, wz_s, dz_s, sc_s, static_cast<unsigned long>(t.loop_hz),
+      static_cast<unsigned long>(ps.last_us), static_cast<unsigned long>(ps.max_us));
   return 0;
 }
 
@@ -2089,7 +2360,10 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
   }
   if (sub == "bench") return app->CmdBench(argc, argv);
   if (sub == "diag") return app->CmdDiag(argc, argv);
+  if (sub == "dump") return app->CmdDump();
   if (sub == "model") return app->CmdModel(argc, argv);
+  if (sub == "mode") return app->CmdMode(argc, argv);
+  if (sub == "tune") return app->CmdTune(argc, argv);
   if (sub == "zero") return app->CmdZero(argc, argv);
   if (sub == "scale") return app->CmdScale(argc, argv);
   if (sub == "mit") return app->CmdMitMode(argc, argv);
@@ -2108,7 +2382,7 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
     return 0;
   }
 
-  STDIO::Printf<"用法: rl <status|ping|diag [s]|bench [n]|model <chassis|full>|zero <preset|nom|raw>|scale <0..1>|mit <imp|tau>|wheelmap ...|imumap ...|cal|arm|run <s> [vx] [wz] [dz]|stop>\r\n">();
+  STDIO::Printf<"用法: rl <status|ping|diag [s]|dump|bench [n]|model <chassis|full>|mode [rl_headless|lqr_headless|rl_full|lqr_full|direct]|tune [key val]|zero <preset|nom|raw>|scale <0..1>|mit <imp|tau>|wheelmap ...|imumap ...|cal|arm|run <s> [vx] [wz] [dz]|stop>\r\n">();
   return 1;
 }
 

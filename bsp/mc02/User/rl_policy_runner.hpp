@@ -1,8 +1,8 @@
 #pragma once
 
-// 双策略网络封装器（Cortex-M7 硬浮点 + DWT 微秒计时）：
-//   1. chassis_actor    (X-CUBE-AI 125D -> 6D, 77,718 参数, 303.59 KiB Flash)
-//   2. full_actor_v4    (W8A16 纯 C++20 引擎 145D -> 6D, 20 导轮无气弹簧, 277.18 KiB Flash)
+// 双策略网络封装器（W8A16 纯 C++20 引擎 + Cortex-M7 硬浮点 + DWT 微秒计时）：
+//   1. v6_headless  (kW8A16StandFlatV6Headless, 145D -> 6D, 0N 无气弹簧)
+//   2. v6_full      (kW8A16StandFlatV6Full,     145D -> 6D, 0N 无气弹簧)
 
 #include <array>
 #include <cstddef>
@@ -39,7 +39,7 @@ class RlPolicyRunner {
 
   bool Ready(control::RlModelKind kind) const;
 
-  // 执行单次前向推理（输入长度必须匹配模型 125 或 145）
+  // 执行单次前向推理（输入长度必须为 145 = 5 x 29D）
   bool Infer(control::RlModelKind kind, const float* obs, std::size_t obs_dim,
              std::array<float, control::kRlActionDim>& action_out);
 
@@ -58,17 +58,7 @@ class RlPolicyRunner {
   PolicyBenchResult Benchmark(control::RlModelKind kind, std::uint32_t iterations = 100);
 
  private:
-  bool InitChassis();
-  bool InitFull();
-
-  void* chassis_handle_ = nullptr;
-  void* chassis_in_ = nullptr;
-  void* chassis_out_ = nullptr;
   PolicyStats chassis_stats_{};
-
-  void* full_handle_ = nullptr;
-  void* full_in_ = nullptr;
-  void* full_out_ = nullptr;
   PolicyStats full_stats_{};
 };
 

@@ -2,18 +2,11 @@
 
 #include <cstring>
 
-#include "ai_platform.h"
-#include "chassis_actor.h"
-#include "chassis_actor_data.h"
-#include "chassis_actor_data_params.h"
-#include "control/full_actor_v4.hpp"
+#include "control/w8a16_actor.hpp"
 #include "main.h"
 
 namespace mc02_rl {
 namespace {
-
-// chassis_actor 激活缓冲区驻留在零等待 DTCMRAM（32 字节对齐）
-alignas(32) ai_u8 g_chassis_activations[AI_CHASSIS_ACTOR_DATA_ACTIVATIONS_SIZE];
 
 std::uint32_t CyclesToUs(std::uint32_t cycles) {
   const std::uint32_t mhz = SystemCoreClock / 1000000UL;
@@ -26,58 +19,36 @@ std::uint32_t CyclesToUs(std::uint32_t cycles) {
 }  // namespace
 
 bool RlPolicyRunner::Init() {
-  const bool ok_c = InitChassis();
-  const bool ok_f = InitFull();
-  return ok_c && ok_f;
-}
-
-bool RlPolicyRunner::InitChassis() {
-  if (chassis_handle_ != nullptr) {
-    ai_chassis_actor_destroy(static_cast<ai_handle>(chassis_handle_));
-    chassis_handle_ = nullptr;
-  }
   chassis_stats_ = PolicyStats{};
-
-  ai_handle net = AI_HANDLE_NULL;
-  const ai_handle act_addrs[] = {AI_HANDLE_PTR(g_chassis_activations)};
-  const ai_error err = ai_chassis_actor_create_and_init(&net, act_addrs, nullptr);
-  if (err.type != AI_ERROR_NONE || net == AI_HANDLE_NULL) {
-    chassis_stats_.last_err_type = static_cast<std::int32_t>(err.type);
-    chassis_stats_.last_err_code = static_cast<std::int32_t>(err.code);
-    return false;
-  }
-
-  ai_buffer* in_buf = ai_chassis_actor_inputs_get(net, nullptr);
-  ai_buffer* out_buf = ai_chassis_actor_outputs_get(net, nullptr);
-  if (in_buf == nullptr || out_buf == nullptr || in_buf[0].data == nullptr ||
-      out_buf[0].data == nullptr) {
-    ai_chassis_actor_destroy(net);
-    return false;
-  }
-
-  chassis_handle_ = static_cast<void*>(net);
-  chassis_in_ = static_cast<void*>(in_buf);
-  chassis_out_ = static_cast<void*>(out_buf);
   chassis_stats_.initialized = true;
-  return true;
-}
-
-bool RlPolicyRunner::InitFull() {
-  full_handle_ = nullptr;
-  full_in_ = nullptr;
-  full_out_ = nullptr;
   full_stats_ = PolicyStats{};
   full_stats_.initialized = true;
   return true;
 }
 
 bool RlPolicyRunner::Ready(control::RlModelKind kind) const {
-  return kind == control::RlModelKind::kFullVehicle ? full_stats_.initialized
-                                                    : chassis_stats_.initialized;
+  switch (kind) {
+    case control::RlModelKind::kChassisOnly:
+      return chassis_stats_.initialized;
+    case control::RlModelKind::kFullVehicle:
+      return full_stats_.initialized;
+    case control::RlModelKind::kLegacy25D:
+      return false;
+  }
+  return false;
 }
 
 const PolicyStats& RlPolicyRunner::Stats(control::RlModelKind kind) const {
-  return kind == control::RlModelKind::kFullVehicle ? full_stats_ : chassis_stats_;
+  static const PolicyStats kUninitialized{};
+  switch (kind) {
+    case control::RlModelKind::kChassisOnly:
+      return chassis_stats_;
+    case control::RlModelKind::kFullVehicle:
+      return full_stats_;
+    case control::RlModelKind::kLegacy25D:
+      return kUninitialized;
+  }
+  return kUninitialized;
 }
 
 void RlPolicyRunner::ResetStats() {
@@ -85,10 +56,15 @@ void RlPolicyRunner::ResetStats() {
   chassis_stats_.fail_count = 0;
   chassis_stats_.last_us = 0;
   chassis_stats_.max_us = 0;
+  chassis_stats_.last_err_type = 0;
+  chassis_stats_.last_err_code = 0;
+
   full_stats_.run_count = 0;
   full_stats_.fail_count = 0;
   full_stats_.last_us = 0;
   full_stats_.max_us = 0;
+  full_stats_.last_err_type = 0;
+  full_stats_.last_err_code = 0;
 }
 
 bool RlPolicyRunner::Infer(control::RlModelKind kind, const float* obs, std::size_t obs_dim,
@@ -97,54 +73,38 @@ bool RlPolicyRunner::Infer(control::RlModelKind kind, const float* obs, std::siz
     return false;
   }
 
-  if (kind == control::RlModelKind::kFullVehicle) {
-    if (!full_stats_.initialized || obs_dim != control::kFullActorV4ObsDim) {
-      ++full_stats_.fail_count;
-      return false;
-    }
-    const std::uint32_t c0 = DWT->CYCCNT;
-    const bool ok = control::InferFullActorV4(obs, obs_dim, action_out);
-    const std::uint32_t dt_us = CyclesToUs(DWT->CYCCNT - c0);
-    if (!ok) {
-      full_stats_.last_err_type = -1;
-      full_stats_.last_err_code = -1;
-      ++full_stats_.fail_count;
-      return false;
-    }
-    ++full_stats_.run_count;
-    full_stats_.last_us = dt_us;
-    if (dt_us > full_stats_.max_us) {
-      full_stats_.max_us = dt_us;
-    }
-    return true;
-  }
-
-  if (!chassis_stats_.initialized || obs_dim != AI_CHASSIS_ACTOR_IN_1_SIZE) {
-    ++chassis_stats_.fail_count;
+  const control::W8A16ActorWeights* weights = nullptr;
+  PolicyStats* stats = nullptr;
+  if (kind == control::RlModelKind::kChassisOnly) {
+    weights = &control::kW8A16StandFlatV6Headless;
+    stats = &chassis_stats_;
+  } else if (kind == control::RlModelKind::kFullVehicle) {
+    weights = &control::kW8A16StandFlatV6Full;
+    stats = &full_stats_;
+  } else {
     return false;
   }
-  auto* in_buf = static_cast<ai_buffer*>(chassis_in_);
-  auto* out_buf = static_cast<ai_buffer*>(chassis_out_);
-  std::memcpy(in_buf[0].data, obs, AI_CHASSIS_ACTOR_IN_1_SIZE_BYTES);
+
+  if (!stats->initialized || obs_dim != control::kW8A16ObsDim) {
+    ++stats->fail_count;
+    return false;
+  }
 
   const std::uint32_t c0 = DWT->CYCCNT;
-  const ai_i32 batch =
-      ai_chassis_actor_run(static_cast<ai_handle>(chassis_handle_), in_buf, out_buf);
+  const bool ok = control::InferW8A16Actor(*weights, obs, obs_dim, action_out);
   const std::uint32_t dt_us = CyclesToUs(DWT->CYCCNT - c0);
 
-  if (batch != 1) {
-    const ai_error err = ai_chassis_actor_get_error(static_cast<ai_handle>(chassis_handle_));
-    chassis_stats_.last_err_type = static_cast<std::int32_t>(err.type);
-    chassis_stats_.last_err_code = static_cast<std::int32_t>(err.code);
-    ++chassis_stats_.fail_count;
+  if (!ok) {
+    stats->last_err_type = -1;
+    stats->last_err_code = -1;
+    ++stats->fail_count;
     return false;
   }
 
-  std::memcpy(action_out.data(), out_buf[0].data, AI_CHASSIS_ACTOR_OUT_1_SIZE_BYTES);
-  ++chassis_stats_.run_count;
-  chassis_stats_.last_us = dt_us;
-  if (dt_us > chassis_stats_.max_us) {
-    chassis_stats_.max_us = dt_us;
+  ++stats->run_count;
+  stats->last_us = dt_us;
+  if (dt_us > stats->max_us) {
+    stats->max_us = dt_us;
   }
   return true;
 }
@@ -165,7 +125,7 @@ PolicyBenchResult RlPolicyRunner::Benchmark(control::RlModelKind kind,
     return res;
   }
 
-  // 构造水平直立静止状态观测用于确定性基准测试
+  // 构造 145D (5 x 29D) 水平直立静止状态观测用于确定性基准测试
   const auto preset = control::PresetRlChassisParams(kind);
   control::RlChassisController temp_ctrl(preset);
   control::RlChassisState st{};
@@ -179,7 +139,12 @@ PolicyBenchResult RlPolicyRunner::Benchmark(control::RlModelKind kind,
   std::array<float, control::kRlFullFrameDim> frame{};
   const std::array<float, control::kRlActionDim> zero_act{};
   const std::size_t fdim = temp_ctrl.BuildSingleFrame(st, cmd, zero_act, frame);
-  std::array<float, control::kRlMaxObsDim> obs{};
+  if (fdim != control::kW8A16FrameDim ||
+      (fdim * control::kRlHistoryLen) != control::kW8A16ObsDim) {
+    return res;
+  }
+
+  std::array<float, control::kW8A16ObsDim> obs{};
   for (std::size_t h = 0; h < control::kRlHistoryLen; ++h) {
     std::memcpy(obs.data() + h * fdim, frame.data(), fdim * sizeof(float));
   }
@@ -188,7 +153,7 @@ PolicyBenchResult RlPolicyRunner::Benchmark(control::RlModelKind kind,
   std::uint32_t min_us = 0xFFFFFFFFU;
   std::uint32_t max_us = 0;
   for (std::uint32_t i = 0; i < iterations; ++i) {
-    if (!Infer(kind, obs.data(), fdim * control::kRlHistoryLen, res.sample_action)) {
+    if (!Infer(kind, obs.data(), control::kW8A16ObsDim, res.sample_action)) {
       return res;
     }
     const std::uint32_t u = Stats(kind).last_us;

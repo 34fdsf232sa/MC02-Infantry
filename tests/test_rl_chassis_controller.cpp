@@ -4,8 +4,8 @@
 #include <cmath>
 #include <vector>
 
-#include "control/full_actor_v4.hpp"
 #include "control/rl_chassis_controller.hpp"
+#include "control/w8a16_actor.hpp"
 
 namespace {
 
@@ -28,11 +28,23 @@ struct MockPolicy {
   }
 };
 
+struct W8A16PolicyBinding {
+  const control::W8A16ActorWeights* weights = &control::kW8A16StandFlatV6Headless;
+  int call_count = 0;
+
+  static bool Infer(void* ctx, const float* obs, std::size_t obs_dim,
+                    std::array<float, control::kRlActionDim>& action_out) {
+    auto* self = static_cast<W8A16PolicyBinding*>(ctx);
+    ++self->call_count;
+    return control::InferW8A16Actor(*self->weights, obs, obs_dim, action_out);
+  }
+};
+
 control::RlChassisState MakeNominalState(const control::RlChassisParams& p) {
   control::RlChassisState s{};
   s.gyro_body = {0.0f, 0.0f, 0.0f};
   s.up_in_body = {0.0f, 0.0f, 1.0f};
-  s.q_hip = p.nom_hips;
+  s.q_hip = p.actor_nom_hips;
   s.dq_hip = {0.0f, 0.0f, 0.0f, 0.0f};
   s.dq_wheel = {0.0f, 0.0f};
   s.imu_online = true;
@@ -43,21 +55,30 @@ control::RlChassisState MakeNominalState(const control::RlChassisParams& p) {
 
 }  // namespace
 
-TEST(RlChassisController, BuildsExactChassis25DAndFullVehicle29DObservations) {
-  // 1) ChassisOnly 25D 单帧校验
-  control::RlChassisController ctrl_c(
-      control::PresetRlChassisParams(control::RlModelKind::kChassisOnly));
-  auto st_c = MakeNominalState(ctrl_c.Params());
-  st_c.gyro_body = {1.0f, -2.0f, 4.0f};
-  st_c.up_in_body = {-0.1f, 0.2f, 0.97f};
-  st_c.q_hip = {0.525f, -0.325f, 0.425f, -0.125f};
-  st_c.dq_hip = {10.0f, -5.0f, 0.0f, 2.5f};
-  st_c.dq_wheel = {20.0f, -40.0f};
+TEST(RlChassisController, BuildsExactHeadless145DAndFullVehicleAndLegacy25DObservations) {
+  // 1) Headless v6 29D 单帧校验：即使传入 gimbal_online=true，通道 [19..22] 仍固定 [0, 1, 0, 0]
+  control::RlChassisController ctrl_h(
+      control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless));
+  auto st_h = MakeNominalState(ctrl_h.Params());
+  st_h.gyro_body = {1.0f, -2.0f, 4.0f};
+  st_h.up_in_body = {-0.1f, 0.2f, 0.97f};
+  st_h.q_hip = {
+      ctrl_h.Params().actor_nom_hips[0] + 0.10f,
+      ctrl_h.Params().actor_nom_hips[1] - 0.10f,
+      ctrl_h.Params().actor_nom_hips[2],
+      ctrl_h.Params().actor_nom_hips[3] + 0.10f,
+  };
+  st_h.dq_hip = {10.0f, -5.0f, 0.0f, 2.5f};
+  st_h.dq_wheel = {20.0f, -40.0f};
+  st_h.gimbal_online = true;
+  st_h.gimbal_yaw = 0.7f;
+  st_h.gimbal_pitch = 0.2f;
+  st_h.gimbal_yaw_rate = 1.5f;
 
-  control::RlChassisCommand cmd{1.2f, -1.6f, 0.03f, true};
+  control::RlChassisCommand cmd{0.5f, -0.8f, 0.03f, true};
   const std::array<float, 6> last_act{0.1f, -0.2f, 0.3f, -0.4f, 0.5f, -0.6f};
   std::array<float, control::kRlFullFrameDim> f{};
-  ASSERT_EQ(ctrl_c.BuildSingleFrame(st_c, cmd, last_act, f), 25u);
+  ASSERT_EQ(ctrl_h.BuildSingleFrame(st_h, cmd, last_act, f), 29u);
 
   EXPECT_FLOAT_EQ(f[0], 0.25f);
   EXPECT_FLOAT_EQ(f[1], -0.50f);
@@ -65,37 +86,39 @@ TEST(RlChassisController, BuildsExactChassis25DAndFullVehicle29DObservations) {
   EXPECT_FLOAT_EQ(f[3], -0.1f);
   EXPECT_FLOAT_EQ(f[4], 0.2f);
   EXPECT_FLOAT_EQ(f[5], 0.97f);
-  EXPECT_FLOAT_EQ(f[6], 1.2f);
-  EXPECT_FLOAT_EQ(f[7], -0.8f);  // wz * 0.5
-  EXPECT_FLOAT_EQ(f[8], 0.3f);   // dz * 10.0
+  EXPECT_FLOAT_EQ(f[6], 0.5f);
+  EXPECT_FLOAT_EQ(f[7], -0.4f);
+  EXPECT_FLOAT_EQ(f[8], 0.3f);
   EXPECT_NEAR(f[9], 0.10f, 1e-6f);
   EXPECT_NEAR(f[10], -0.10f, 1e-6f);
   EXPECT_NEAR(f[11], 0.00f, 1e-6f);
   EXPECT_NEAR(f[12], 0.10f, 1e-6f);
-  EXPECT_FLOAT_EQ(f[13], 1.2f);   // 10 * 0.12
-  EXPECT_FLOAT_EQ(f[14], -0.6f);  // -5 * 0.12
-  EXPECT_FLOAT_EQ(f[17], 1.0f);   // 20 * 0.05
-  EXPECT_FLOAT_EQ(f[18], -2.0f);  // -40 * 0.05
-  for (std::size_t i = 0; i < 6; ++i) {
-    EXPECT_FLOAT_EQ(f[19u + i], last_act[i]);
-  }
-
-  // 2) FullVehicle 29D 单帧校验（未装云台时默认 sin=0, cos=1, pitch=0, dyaw=0）
-  control::RlChassisController ctrl_f(
-      control::PresetRlChassisParams(control::RlModelKind::kFullVehicle));
-  auto st_f = MakeNominalState(ctrl_f.Params());
-  ASSERT_EQ(ctrl_f.BuildSingleFrame(st_f, cmd, last_act, f), 29u);
   EXPECT_FLOAT_EQ(f[19], 0.0f);
   EXPECT_FLOAT_EQ(f[20], 1.0f);
   EXPECT_FLOAT_EQ(f[21], 0.0f);
   EXPECT_FLOAT_EQ(f[22], 0.0f);
   EXPECT_FLOAT_EQ(f[23], 0.1f);
   EXPECT_FLOAT_EQ(f[28], -0.6f);
+
+  // 2) FullVehicle 29D（gimbal_online=true 写入实测值）
+  control::RlChassisController ctrl_f(
+      control::PresetRlChassisParams(control::StandupMode::kRlUnifiedFull));
+  ASSERT_EQ(ctrl_f.BuildSingleFrame(st_h, cmd, last_act, f), 29u);
+  EXPECT_NEAR(f[19], std::sin(0.7f), 1e-6f);
+  EXPECT_NEAR(f[20], std::cos(0.7f), 1e-6f);
+  EXPECT_NEAR(f[21], 0.4f, 1e-6f);
+  EXPECT_NEAR(f[22], 0.3f, 1e-6f);
+
+  // 3) Legacy25D 兼容帧格式
+  control::RlChassisController ctrl_l(
+      control::PresetRlChassisParams(control::RlModelKind::kLegacy25D));
+  ASSERT_EQ(ctrl_l.BuildSingleFrame(st_h, cmd, last_act, f), 25u);
+  EXPECT_FLOAT_EQ(f[19], 0.1f);
 }
 
 TEST(RlChassisController, HistoryInitializationFifoOrderAnd50HzDecimation) {
-  auto params = control::PresetRlChassisParams(control::RlModelKind::kChassisOnly);
-  params.soft_start_steps = 0;  // 关闭软启动以便直接观测策略节拍
+  auto params = control::PresetRlChassisParams(control::RlModelKind::kLegacy25D);
+  params.soft_start_steps = 0;
   params.policy_decimation = 10;
   control::RlChassisController ctrl(params);
 
@@ -105,7 +128,6 @@ TEST(RlChassisController, HistoryInitializationFifoOrderAnd50HzDecimation) {
   auto st = MakeNominalState(params);
   control::RlChassisCommand cmd{0.5f, 0.0f, 0.0f, true};
 
-  // 第 0 拍：触发首次推理，5 帧历史全部填充为首帧，且首帧内 last_action 全 0
   auto out0 = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
   ASSERT_TRUE(out0.policy_updated);
   ASSERT_EQ(policy.call_count, 1);
@@ -115,19 +137,16 @@ TEST(RlChassisController, HistoryInitializationFifoOrderAnd50HzDecimation) {
     EXPECT_FLOAT_EQ(policy.last_obs[h * 25u + 19u], 0.0f);
   }
 
-  // 第 1..9 拍（中间 9 个 2ms 子步）：不触发推理，复用上一动作
   for (int tick = 1; tick < 10; ++tick) {
     auto out_mid = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
     EXPECT_FALSE(out_mid.policy_updated);
   }
   EXPECT_EQ(policy.call_count, 1);
 
-  // 第 10 拍（t = 20ms）：改变 vx=1.1，触发第 2 次推理，最新帧位于末尾 [100..124]
   cmd.vx = 1.1f;
   auto out10 = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
   ASSERT_TRUE(out10.policy_updated);
   ASSERT_EQ(policy.call_count, 2);
-  // 前 4 帧 [0..3] 仍为旧 vx=0.5，第 5 帧 [4] 为新 vx=1.1 且带入上一动作 0.2
   for (std::size_t h = 0; h < 4; ++h) {
     EXPECT_FLOAT_EQ(policy.last_obs[h * 25u + 6u], 0.5f);
   }
@@ -136,17 +155,14 @@ TEST(RlChassisController, HistoryInitializationFifoOrderAnd50HzDecimation) {
 }
 
 TEST(RlChassisController, AsymmetricPairDifferentialClampAndTorqueSpeedEnvelope) {
-  auto params = control::PresetRlChassisParams(control::RlModelKind::kChassisOnly);
+  auto params = control::PresetRlChassisParams(control::RlModelKind::kLegacy25D);
   params.soft_start_steps = 0;
   control::RlChassisController ctrl(params);
 
-  // 令前髋打满 +1 (0.425 + 0.45 = +0.80 限幅)，后髋打满 -1 (-0.225 - 0.45 = -0.675)
-  // 原始差值 0.80 - (-0.675) = 1.475 > pair_diff_max(1.10)，应被围绕中点对称夹紧到 1.10
   MockPolicy policy{};
   policy.next_action = {1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f};
 
   auto st = MakeNominalState(params);
-  // 让左轮顺向高速接近空载上限 61.35 rad/s，验证速度-力矩外特性自动降额至 0
   st.dq_wheel = {61.35f, 0.0f};
   control::RlChassisCommand cmd{0.0f, 0.0f, 0.0f, true};
 
@@ -157,8 +173,7 @@ TEST(RlChassisController, AsymmetricPairDifferentialClampAndTorqueSpeedEnvelope)
 }
 
 TEST(RlChassisController, SafetyFaultLatchesZeroTorqueUntilDeadmanReleased) {
-  auto params = control::PresetRlChassisParams(control::RlModelKind::kChassisOnly);
-  params.soft_start_steps = 10;
+  auto params = control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless);
   control::RlChassisController ctrl(params);
   MockPolicy policy{};
   policy.next_action = {0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f};
@@ -166,14 +181,12 @@ TEST(RlChassisController, SafetyFaultLatchesZeroTorqueUntilDeadmanReleased) {
   auto st = MakeNominalState(params);
   control::RlChassisCommand cmd{0.0f, 0.0f, 0.0f, true};
 
-  // 正常启动第 1 拍：进入 SoftStart，alpha = 0.1
   auto out1 = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
   EXPECT_EQ(out1.mode, control::RlMode::kSoftStart);
-  EXPECT_NEAR(out1.soft_start_alpha, 0.1f, 1e-5f);
   EXPECT_GT(std::fabs(out1.tau_wheel[0]), 0.0f);
 
-  // 模拟车身倾倒超过 60° (up_z = 0.3 < 0.5)：立即锁存 TILT_EXCEEDED 并输出严格零力矩
-  st.up_in_body = {0.95f, 0.0f, 0.30f};
+  // 起身阶段超过 30 deg (up_z = 0.80 < 0.866) 即刻触发 TILT_EXCEEDED
+  st.up_in_body = {0.60f, 0.0f, 0.80f};
   auto out_fault = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
   EXPECT_EQ(out_fault.mode, control::RlMode::kFault);
   EXPECT_EQ(out_fault.fault, control::RlFault::kTiltExceeded);
@@ -182,13 +195,11 @@ TEST(RlChassisController, SafetyFaultLatchesZeroTorqueUntilDeadmanReleased) {
   for (float t : out_fault.tau_hip) EXPECT_FLOAT_EQ(t, 0.0f);
   for (float t : out_fault.tau_wheel) EXPECT_FLOAT_EQ(t, 0.0f);
 
-  // 即使被扶正 (up_z = 1.0)，只要没松开使能键，依然锁存在 FAULT，防止意外暴冲
   st.up_in_body = {0.0f, 0.0f, 1.0f};
   auto out_latched = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
   EXPECT_EQ(out_latched.mode, control::RlMode::kFault);
   EXPECT_FLOAT_EQ(out_latched.tau_wheel[0], 0.0f);
 
-  // 松开使能键后故障解除，回到 DISABLED；再次按住使能键即可正常重新启动
   cmd.enabled = false;
   auto out_dis = ctrl.Step(st, cmd, &MockPolicy::Infer, &policy);
   EXPECT_EQ(out_dis.mode, control::RlMode::kDisabled);
@@ -199,63 +210,97 @@ TEST(RlChassisController, SafetyFaultLatchesZeroTorqueUntilDeadmanReleased) {
   EXPECT_EQ(out_restart.mode, control::RlMode::kSoftStart);
 }
 
-TEST(RlChassisController, V4SpringlessPresetHeightScaledFeedforwardAndInference) {
-  auto params = control::PresetRlChassisParams(control::RlModelKind::kFullVehicle);
-  EXPECT_TRUE(params.height_scaled_hip_ff);
-  EXPECT_FLOAT_EQ(params.hip_kp, 80.0f);
-  EXPECT_FLOAT_EQ(params.hip_kd, 2.6f);
-  EXPECT_FLOAT_EQ(params.hip_span, 0.35f);
-  EXPECT_FLOAT_EQ(params.hip_ff[0], 2.4989f);
-  EXPECT_FLOAT_EQ(params.hip_ff[1], -10.2442f);
-
-  params.soft_start_steps = 0;
-  params.torque_scale = 1.0f;
+TEST(RlChassisController, Route1UnifiedHeadlessCrouchRampCommandHoldAndWheelAssist) {
+  auto params = control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless);
+  params.torque_scale = 0.5f;
   control::RlChassisController ctrl(params);
+
+  W8A16PolicyBinding w8a16{&control::kW8A16StandFlatV6Headless};
   auto st = MakeNominalState(params);
-  MockPolicy mock{};
+  // 从深度收腿姿态起步
+  st.q_hip = {-0.30f, 0.50f, -0.30f, 0.50f};
+  st.up_in_body = {-0.05f, 0.0f, 0.9987f};
+  control::RlChassisCommand cmd{0.6f, 0.8f, 0.04f, true};
 
-  // dz = +0.06 m -> ff_scale = 1 - 2.4 * 0.06 = 0.856
-  auto out_hi = ctrl.Step(st, {0.0f, 0.0f, 0.06f, true}, &MockPolicy::Infer, &mock);
-  EXPECT_NEAR(out_hi.tau_hip_ff[0], 2.4989f * 0.856f, 1e-4f);
-  EXPECT_NEAR(out_hi.tau_hip_ff[1], -10.2442f * 0.856f, 1e-4f);
+  // t=0: 启动，cmd 被清零 (t < 1.20s)，lift 限幅生效，wheel assist 注入，torque_scale=0.5
+  const auto out0 = ctrl.Step(st, cmd, &W8A16PolicyBinding::Infer, &w8a16);
+  EXPECT_EQ(out0.mode, control::RlMode::kSoftStart);
+  EXPECT_FALSE(out0.force_pure_torque);
+  EXPECT_TRUE(out0.policy_updated);
+  EXPECT_NEAR(out0.hip_kd, 2.6f * 0.24f * 0.5f, 1e-4f);
+  EXPECT_NEAR(out0.tau_hip_ff[0], params.hip_ff[0] * 0.35f * 0.5f, 1e-3f);
 
-  // 直接验证车端 W8A16 full_actor_v4 与 ONNX Runtime 黄金参考向量一致
-  auto make_obs = [](float vx, float wz, float dz, float pitch_s) {
-    std::array<float, 29> f{};
-    f[3] = pitch_s;
-    f[5] = std::sqrt(std::max(0.0f, 1.0f - pitch_s * pitch_s));
-    f[6] = vx;
-    f[7] = wz * 0.5f;
-    f[8] = dz * 10.0f;
-    f[20] = 1.0f;
-    std::array<float, control::kFullActorV4ObsDim> obs{};
-    for (std::size_t k = 0; k < 5; ++k) {
-      for (std::size_t j = 0; j < 29; ++j) {
-        obs[k * 29u + j] = f[j];
-      }
+  // 运行 700 拍 = 1.40 s，经历 crouch_ramp (0.90s)、command hold (1.20s) 与 wheel assist fade (1.40s)
+  control::RlChassisOutput out_end{};
+  for (int tick = 1; tick <= 705; ++tick) {
+    st.q_hip = params.actor_nom_hips;
+    st.up_in_body = {0.0f, 0.0f, 1.0f};
+    out_end = ctrl.Step(st, cmd, &W8A16PolicyBinding::Infer, &w8a16);
+    ASSERT_NE(out_end.mode, control::RlMode::kFault);
+  }
+  EXPECT_EQ(out_end.mode, control::RlMode::kActive);
+  EXPECT_NEAR(out_end.hip_kd, 2.6f * 0.5f, 1e-4f);
+  EXPECT_NEAR(out_end.hip_kp, 80.0f * 0.5f, 1e-4f);
+  EXPECT_GT(w8a16.call_count, 65);
+}
+
+TEST(RlChassisController, Route2LqrHeadlessStandupBlendAndActiveHandoff) {
+  auto params = control::PresetRlChassisParams(control::StandupMode::kLqrHeadless);
+  params.torque_scale = 1.0f;
+  params.standup_timeout_s = 3.0f;
+  control::RlChassisController ctrl(params);
+
+  W8A16PolicyBinding w8a16{&control::kW8A16StandFlatV6Headless};
+  auto st = MakeNominalState(params);
+  st.q_hip = {0.425f, -0.225f, 0.425f, -0.225f};
+  control::RlChassisCommand cmd{0.4f, 0.0f, 0.0f, true};
+
+  bool saw_lqr_pure_torque = false;
+  bool saw_blend = false;
+  bool reached_active = false;
+
+  // 跑 1000 拍 (2.0 s @ 500 Hz)：1.15s ramp + 0.30s dwell + 0.20s blend = ~1.66s 完成交接
+  for (int tick = 0; tick < 1000; ++tick) {
+    const auto out = ctrl.Step(st, cmd, &W8A16PolicyBinding::Infer, &w8a16);
+    ASSERT_NE(out.mode, control::RlMode::kFault) << "fault=" << control::RlFaultName(out.fault);
+    if (out.mode == control::RlMode::kSoftStart && out.force_pure_torque && !out.lqr_blending) {
+      saw_lqr_pure_torque = true;
     }
-    return obs;
-  };
-
-  std::array<float, control::kRlActionDim> act{};
-  const auto obs_stand = make_obs(0.0f, 0.0f, 0.0f, 0.0f);
-  ASSERT_TRUE(control::InferFullActorV4(obs_stand.data(), obs_stand.size(), act));
-  const std::array<float, 6> ort_stand{0.18391f, -0.02094f, 0.17080f, -0.00442f, 0.01101f, 0.01421f};
-  for (std::size_t i = 0; i < 6; ++i) {
-    EXPECT_NEAR(act[i], ort_stand[i], 0.015f);
+    if (out.lqr_blending) {
+      EXPECT_TRUE(out.force_pure_torque);
+      saw_blend = true;
+    }
+    if (out.mode == control::RlMode::kActive) {
+      EXPECT_FALSE(out.force_pure_torque);
+      reached_active = true;
+      break;
+    }
   }
 
-  const auto obs_walk = make_obs(0.8f, 0.0f, 0.0f, 0.02f);
-  ASSERT_TRUE(control::InferFullActorV4(obs_walk.data(), obs_walk.size(), act));
-  const std::array<float, 6> ort_walk{0.27803f, 0.48343f, 0.27904f, 0.48436f, -0.26350f, -0.27899f};
-  for (std::size_t i = 0; i < 6; ++i) {
-    EXPECT_NEAR(act[i], ort_walk[i], 0.015f);
-  }
+  EXPECT_TRUE(saw_lqr_pure_torque);
+  EXPECT_TRUE(saw_blend);
+  EXPECT_TRUE(reached_active);
+  EXPECT_GE(w8a16.call_count, 10);
+}
 
-  const auto obs_climb = make_obs(0.55f, 0.15f, 0.03f, 0.12f);
-  ASSERT_TRUE(control::InferFullActorV4(obs_climb.data(), obs_climb.size(), act));
-  const std::array<float, 6> ort_climb{0.12241f, 0.27987f, 0.20129f, 0.32543f, -0.70668f, -0.63651f};
-  for (std::size_t i = 0; i < 6; ++i) {
-    EXPECT_NEAR(act[i], ort_climb[i], 0.015f);
+TEST(RlChassisController, Route2StandupTimeoutTriggersFault) {
+  auto params = control::PresetRlChassisParams(control::StandupMode::kLqrHeadless);
+  params.standup_timeout_s = 0.20f;
+  control::RlChassisController ctrl(params);
+
+  MockPolicy mock{};
+  auto st = MakeNominalState(params);
+  // 持续保持高姿态误差使 LQR 就绪门限无法通过
+  st.q_hip = {0.10f, 0.10f, 0.10f, 0.10f};
+  control::RlChassisCommand cmd{0.0f, 0.0f, 0.0f, true};
+
+  control::RlChassisOutput out{};
+  for (int tick = 0; tick < 150; ++tick) {
+    out = ctrl.Step(st, cmd, &MockPolicy::Infer, &mock);
+    if (out.mode == control::RlMode::kFault) break;
   }
+  EXPECT_EQ(out.mode, control::RlMode::kFault);
+  EXPECT_EQ(out.fault, control::RlFault::kStandupTimeout);
+  for (float t : out.tau_hip) EXPECT_FLOAT_EQ(t, 0.0f);
+  for (float t : out.tau_wheel) EXPECT_FLOAT_EQ(t, 0.0f);
 }

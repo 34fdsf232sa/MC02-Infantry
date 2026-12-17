@@ -8,10 +8,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # control/：纯算法层，固件和主机单测共用同一份源码
 add_library(control STATIC
   control/src/five_bar_leg.cpp
-  control/src/full_actor_v4.cpp
-  control/src/full_actor_v4_weights.cpp
+  control/src/lqr_standup_controller.cpp
   control/src/mahony_ahrs.cpp
   control/src/rl_chassis_controller.cpp
+  control/src/w8a16_actor.cpp
+  control/src/w8a16_weights_v6_headless.cpp
+  control/src/w8a16_weights_v6_full.cpp
 )
 target_include_directories(control PUBLIC control/include)
 target_compile_options(control PRIVATE -Wall -Wextra -Wpedantic -Wdouble-promotion -Wshadow)
@@ -37,6 +39,8 @@ if(MC02_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
     tests/test_can_monitor.cpp
     tests/test_dji_and_bmi088.cpp
     tests/test_mahony_ahrs.cpp
+    tests/test_w8a16_actor.cpp
+    tests/test_lqr_standup_controller.cpp
     tests/test_rl_chassis_controller.cpp
     tests/test_ds5_telemetry_protocol.cpp
   )

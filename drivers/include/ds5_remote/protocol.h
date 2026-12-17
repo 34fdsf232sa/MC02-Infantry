@@ -71,12 +71,13 @@ enum {
   DS5_ACT_ZERO_HIPS_PRESET = 0x06,     // arg_u8: 0=恢复实车标定预设零点, 1=清零为原始编码器角
   DS5_ACT_SET_HIP_ZERO_CUSTOM = 0x07,  // arg_i16[0..3] = 四髋零点偏移 (mrad)
   DS5_ACT_SET_WHEEL_MAP = 0x08,        // arg_i16 = [左ESC(1..4), 右ESC(1..4), 左符号(±1), 右符号(±1)]
-  DS5_ACT_SET_MODEL_AND_MIT = 0x09,    // arg_u8: bit0=model(0:chassis,1:full), bit1=mit(0:imp,1:tau)
+  DS5_ACT_SET_MODEL_AND_MIT = 0x09,    // arg_u8: bit0=model(0:headless,1:full), bit1=mit(0:imp,1:tau), bit2=route(0:RL_UNIFIED,1:LQR_TO_RL), bit3=legacy_direct
   DS5_ACT_SET_TORQUE_SCALE = 0x0A,     // arg_f32[0] = 安全力矩总增益 [0.0, 1.0]
   DS5_ACT_SET_TELEOP_LIMITS = 0x0B,    // arg_f32[0..2] = [max_vx(m/s), max_wz(rad/s), max_dz(m)]
   DS5_ACT_ARM_TELEOP = 0x0C,           // arg_u8: 1=解锁交由 DS5 L1 死区控制, 0=上锁停机
   DS5_ACT_TIMED_RUN = 0x0D,            // arg_i16[0]=时长ms(500..15000), arg_f32=[vx, wz, dz]
   DS5_ACT_RUN_BENCHMARK = 0x0E,        // arg_i16[0]=迭代次数(10..500)，返回 [min_us, avg_us, max_us, 0]
+  DS5_ACT_SET_STANDUP_MODE = 0x0F,     // arg_u8 = 0..4 (control::StandupMode)
 
   // Pico 2 W 本地处理的桥接管理命令 (0x20..0x2F)
   DS5_ACT_PICO_RUMBLE_LED_TEST = 0x20, // arg_i16 = [r, g, b, rumble]，测试当前配对手柄灯条与震动

@@ -157,6 +157,9 @@ class ChassisBalanceApp {
   int CmdBench(int argc, char** argv);
   int CmdDiag(int argc, char** argv);
   int CmdModel(int argc, char** argv);
+  int CmdMode(int argc, char** argv);
+  int CmdTune(int argc, char** argv);
+  int CmdDump();
   int CmdZero(int argc, char** argv);
   int CmdScale(int argc, char** argv);
   int CmdMitMode(int argc, char** argv);
