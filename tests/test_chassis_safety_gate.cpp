@@ -291,47 +291,81 @@ TEST(ChassisSafetyGateTest, DisableRetryTrackerPreservesRoutesMidRetryAndChanged
 TEST(ChassisSafetyGateTest, WarmupFeedbackGateRequiresPostEnableFreshRxForAllFourHips) {
   drivers::WarmupFeedbackGate gate;
   EXPECT_EQ(gate.EnabledMask(), 0U);
+  EXPECT_EQ(gate.BaselineValidMask(), 0U);
   EXPECT_EQ(gate.ConfirmedMask(), 0U);
   EXPECT_FALSE(gate.AllHipsConfirmed());
 
+  const std::array<std::uint8_t, 4> buses{0U, 0U, 1U, 1U};
   for (std::size_t k = 0; k < 4U; ++k) {
-    gate.OnHipEnabled(k, true, 1U);
+    gate.OnHipEnabled(k, buses[k], true, 1U);
   }
   EXPECT_EQ(gate.EnabledMask(), 0x0FU);
+  EXPECT_EQ(gate.BaselineValidMask(), 0x0FU);
 
   // 1) Frozen RX count (1U) must not confirm any hip
   for (std::size_t k = 0; k < 4U; ++k) {
-    gate.ObserveHipFeedback(k, true, 1U);
+    gate.ObserveHipFeedback(k, true, buses[k], 1U);
   }
   EXPECT_EQ(gate.ConfirmedMask(), 0U);
   EXPECT_FALSE(gate.AllHipsConfirmed());
 
-  // 2) Incremented count with invalid/fault state must not confirm
-  gate.ObserveHipFeedback(0U, false, 2U);
+  // 2) Incremented count on wrong bus must not confirm
+  gate.ObserveHipFeedback(0U, true, 1U, 2U);
   EXPECT_EQ(gate.ConfirmedMask(), 0U);
   EXPECT_FALSE(gate.AllHipsConfirmed());
 
-  // 3) First 3 hips confirm; 4th still pending
+  // 3) Incremented count with invalid/fault state must not confirm
+  gate.ObserveHipFeedback(0U, false, buses[0], 2U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0U);
+  EXPECT_FALSE(gate.AllHipsConfirmed());
+
+  // 4) First 3 hips confirm on matching bus; 4th still pending
   for (std::size_t k = 0; k < 3U; ++k) {
-    gate.ObserveHipFeedback(k, true, 2U);
+    gate.ObserveHipFeedback(k, true, buses[k], 2U);
   }
   EXPECT_EQ(gate.ConfirmedMask(), 0x07U);
   EXPECT_FALSE(gate.AllHipsConfirmed());
 
-  // 4) All 4 confirm
-  gate.ObserveHipFeedback(3U, true, 2U);
+  // 5) Wrong-bus later observation clears confirmation until matching-bus valid feedback returns
+  gate.ObserveHipFeedback(0U, true, 2U, 3U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0x06U);
+  gate.ObserveHipFeedback(0U, true, buses[0], 4U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0x07U);
+
+  // 6) All 4 confirm on matching bus
+  gate.ObserveHipFeedback(3U, true, buses[3], 2U);
   EXPECT_EQ(gate.ConfirmedMask(), 0x0FU);
   EXPECT_TRUE(gate.AllHipsConfirmed());
 
-  // 5) Reset clears masks; had_rx=false -> 1U and 32-bit wrap 0xFFFFFFFF -> 0U also confirm
+  // 7) Fail closed when baseline is missing or expected_bus is out of range, and handle wraparound
   gate.Reset();
   EXPECT_EQ(gate.EnabledMask(), 0U);
+  EXPECT_EQ(gate.BaselineValidMask(), 0U);
   EXPECT_EQ(gate.ConfirmedMask(), 0U);
-  gate.OnHipEnabled(0U, false, 99U);
-  gate.OnHipEnabled(1U, true, 0xFFFFFFFFU);
-  gate.ObserveHipFeedback(0U, true, 1U);
-  gate.ObserveHipFeedback(1U, true, 0U);
-  EXPECT_EQ(gate.ConfirmedMask(), 0x03U);
+
+  gate.OnHipEnabled(0U, 0U, false, 99U);
+  gate.OnHipEnabled(1U, 3U, true, 10U);
+  gate.OnHipEnabled(2U, 1U, true, 0xFFFFFFFFU);
+  gate.OnHipEnabled(3U, 2U, true, 0U);
+
+  EXPECT_EQ(gate.EnabledMask(), 0x0FU);
+  EXPECT_EQ(gate.BaselineValidMask(), 0x0CU);
+
+  gate.ObserveHipFeedback(0U, true, 0U, 100U);
+  gate.ObserveHipFeedback(1U, true, 3U, 11U);
+  gate.ObserveHipFeedback(2U, true, 1U, 0U);
+  gate.ObserveHipFeedback(3U, true, 2U, 1U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0x0CU);
+  EXPECT_FALSE(gate.AllHipsConfirmed());
+
+  // Re-enabling failed-baseline hips with valid post-enqueue baselines allows confirmation
+  gate.OnHipEnabled(0U, 0U, true, 100U);
+  gate.OnHipEnabled(1U, 0U, true, 11U);
+  gate.ObserveHipFeedback(0U, true, 0U, 101U);
+  gate.ObserveHipFeedback(1U, true, 0U, 12U);
+  EXPECT_EQ(gate.BaselineValidMask(), 0x0FU);
+  EXPECT_EQ(gate.ConfirmedMask(), 0x0FU);
+  EXPECT_TRUE(gate.AllHipsConfirmed());
 }
 
 }  // namespace

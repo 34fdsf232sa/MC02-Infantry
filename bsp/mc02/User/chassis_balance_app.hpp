@@ -43,6 +43,7 @@ enum class EnableStepStatus : std::uint8_t {
   kOk = 0,
   kStopped = 1,
   kTxFailed = 2,
+  kFeedbackMissing = 3,
 };
 
 enum class ActiveTxStatus : std::uint8_t {

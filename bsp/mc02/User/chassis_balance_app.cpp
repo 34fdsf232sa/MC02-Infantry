@@ -718,10 +718,6 @@ EnableStepStatus ChassisBalanceApp::StepPacedEnable() {
     if (StopRequestedLocked()) {
       return EnableStepStatus::kStopped;
     }
-    drivers::MitFeedback pre_fb{};
-    std::uint32_t pre_ms = 0, pre_cnt = 0;
-    std::uint8_t pre_b = 0;
-    const bool pre_seen = ReadHipSnapshot(k, pre_fb, pre_ms, pre_b, pre_cnt);
     if (target_bus[k] >= kCanBusCount || can_[target_bus[k]] == nullptr ||
         !SendStdFrame(can_[target_bus[k]], hip_ids_[k], drivers::kEnableFrame)) {
       ++active_tx_fail_count_;
@@ -732,7 +728,17 @@ EnableStepStatus ChassisBalanceApp::StepPacedEnable() {
     enabled_hip_buses_[k] = static_cast<std::uint8_t>(target_bus[k]);
     enable_hip_mask_ =
         static_cast<std::uint8_t>(enable_hip_mask_ & static_cast<std::uint8_t>(~static_cast<std::uint8_t>(1U << k)));
-    warmup_fb_gate_.OnHipEnabled(k, pre_seen, pre_cnt);
+    drivers::MitFeedback post_fb{};
+    std::uint32_t post_ms = 0, post_cnt = 0;
+    std::uint8_t post_bus = 0xFFU;
+    const bool post_seen = ReadHipSnapshot(k, post_fb, post_ms, post_bus, post_cnt);
+    const std::uint8_t exp_bus = static_cast<std::uint8_t>(target_bus[k]);
+    const bool baseline_ok =
+        post_seen && (target_bus[k] < drivers::kHipSchedulerMaxBuses) && (post_bus == exp_bus);
+    warmup_fb_gate_.OnHipEnabled(k, exp_bus, baseline_ok, post_cnt);
+    if (!baseline_ok) {
+      return EnableStepStatus::kFeedbackMissing;
+    }
   }
   return EnableStepStatus::kOk;
 }
@@ -1095,6 +1101,7 @@ void ChassisBalanceApp::TaskLoop() {
     state.imu_online = imu_state_.online;
 
     std::array<std::uint32_t, control::kRlNumHips> tick_hip_rx_counts{};
+    std::array<std::uint8_t, 4> tick_hip_buses{0xFFU, 0xFFU, 0xFFU, 0xFFU};
     std::array<bool, control::kRlNumHips> tick_hip_valid{};
     bool all_hips_fresh = true;
     for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
@@ -1108,6 +1115,7 @@ void ChassisBalanceApp::TaskLoop() {
         const bool hip_valid =
             (drivers::SafeElapsedMs(now_ms, last_ms) <= kMotorTimeoutMs) && (fb.state < 8U);
         tick_hip_rx_counts[k] = cnt;
+        tick_hip_buses[k] = bus;
         tick_hip_valid[k] = hip_valid;
         if (!hip_valid) {
           all_hips_fresh = false;
@@ -1317,7 +1325,8 @@ void ChassisBalanceApp::TaskLoop() {
             pending_ping_broadcast_ = false;
           } else {
             for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
-              warmup_fb_gate_.ObserveHipFeedback(k, tick_hip_valid[k], tick_hip_rx_counts[k]);
+              warmup_fb_gate_.ObserveHipFeedback(k, tick_hip_valid[k], tick_hip_buses[k],
+                                                 tick_hip_rx_counts[k]);
             }
           }
 
@@ -1339,6 +1348,8 @@ void ChassisBalanceApp::TaskLoop() {
                 ctrl_out = control::RlChassisOutput{};
               } else if (est == EnableStepStatus::kTxFailed) {
                 abort_fault(control::RlFault::kCanTxFailed, false);
+              } else if (est == EnableStepStatus::kFeedbackMissing) {
+                abort_fault(control::RlFault::kHipTimeout, false);
               } else {
                 control::RlChassisCommand hold_dis{};
                 ctrl_out = controller_.Step(state, hold_dis, nullptr, nullptr);

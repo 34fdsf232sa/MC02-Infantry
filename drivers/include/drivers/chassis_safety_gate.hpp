@@ -313,29 +313,42 @@ class WarmupFeedbackGate {
  public:
   void Reset() {
     enabled_mask_ = 0U;
+    baseline_valid_mask_ = 0U;
     fresh_mask_ = 0U;
+    expected_buses_.fill(0xFFU);
     enable_rx_counts_.fill(0U);
   }
 
-  void OnHipEnabled(std::size_t idx, bool had_rx, std::uint32_t pre_rx_count) {
+  void OnHipEnabled(std::size_t idx, std::uint8_t expected_bus, bool baseline_valid,
+                    std::uint32_t post_enqueue_rx_count) {
     if (idx >= kHipSchedulerMaxHips) {
       return;
     }
     const auto bit = static_cast<std::uint8_t>(1U << idx);
     enabled_mask_ = static_cast<std::uint8_t>(enabled_mask_ | bit);
     fresh_mask_ = static_cast<std::uint8_t>(fresh_mask_ & static_cast<std::uint8_t>(~bit));
-    enable_rx_counts_[idx] = had_rx ? pre_rx_count : 0U;
+    if (baseline_valid && expected_bus < kHipSchedulerMaxBuses) {
+      baseline_valid_mask_ = static_cast<std::uint8_t>(baseline_valid_mask_ | bit);
+      expected_buses_[idx] = expected_bus;
+      enable_rx_counts_[idx] = post_enqueue_rx_count;
+    } else {
+      baseline_valid_mask_ =
+          static_cast<std::uint8_t>(baseline_valid_mask_ & static_cast<std::uint8_t>(~bit));
+      expected_buses_[idx] = 0xFFU;
+      enable_rx_counts_[idx] = 0U;
+    }
   }
 
-  void ObserveHipFeedback(std::size_t idx, bool fresh_and_valid, std::uint32_t rx_count) {
+  void ObserveHipFeedback(std::size_t idx, bool fresh_and_valid, std::uint8_t bus,
+                          std::uint32_t rx_count) {
     if (idx >= kHipSchedulerMaxHips) {
       return;
     }
     const auto bit = static_cast<std::uint8_t>(1U << idx);
-    if ((enabled_mask_ & bit) == 0U) {
+    if ((enabled_mask_ & bit) == 0U || (baseline_valid_mask_ & bit) == 0U) {
       return;
     }
-    if (!fresh_and_valid) {
+    if (!fresh_and_valid || bus >= kHipSchedulerMaxBuses || bus != expected_buses_[idx]) {
       fresh_mask_ = static_cast<std::uint8_t>(fresh_mask_ & static_cast<std::uint8_t>(~bit));
       return;
     }
@@ -345,14 +358,20 @@ class WarmupFeedbackGate {
   }
 
   bool AllHipsConfirmed() const {
-    return (enabled_mask_ & 0x0FU) == 0x0FU && (fresh_mask_ & 0x0FU) == 0x0FU;
+    return (enabled_mask_ & 0x0FU) == 0x0FU && (baseline_valid_mask_ & 0x0FU) == 0x0FU &&
+           (fresh_mask_ & 0x0FU) == 0x0FU;
   }
   std::uint8_t ConfirmedMask() const { return static_cast<std::uint8_t>(fresh_mask_ & 0x0FU); }
   std::uint8_t EnabledMask() const { return static_cast<std::uint8_t>(enabled_mask_ & 0x0FU); }
+  std::uint8_t BaselineValidMask() const {
+    return static_cast<std::uint8_t>(baseline_valid_mask_ & 0x0FU);
+  }
 
  private:
   std::uint8_t enabled_mask_ = 0U;
+  std::uint8_t baseline_valid_mask_ = 0U;
   std::uint8_t fresh_mask_ = 0U;
+  std::array<std::uint8_t, kHipSchedulerMaxHips> expected_buses_{0xFFU, 0xFFU, 0xFFU, 0xFFU};
   std::array<std::uint32_t, kHipSchedulerMaxHips> enable_rx_counts_{0U, 0U, 0U, 0U};
 };
 
