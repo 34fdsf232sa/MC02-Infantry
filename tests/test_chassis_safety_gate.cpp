@@ -288,4 +288,50 @@ TEST(ChassisSafetyGateTest, DisableRetryTrackerPreservesRoutesMidRetryAndChanged
   EXPECT_FALSE(tracker.HasUnresolved());
 }
 
+TEST(ChassisSafetyGateTest, WarmupFeedbackGateRequiresPostEnableFreshRxForAllFourHips) {
+  drivers::WarmupFeedbackGate gate;
+  EXPECT_EQ(gate.EnabledMask(), 0U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0U);
+  EXPECT_FALSE(gate.AllHipsConfirmed());
+
+  for (std::size_t k = 0; k < 4U; ++k) {
+    gate.OnHipEnabled(k, true, 1U);
+  }
+  EXPECT_EQ(gate.EnabledMask(), 0x0FU);
+
+  // 1) Frozen RX count (1U) must not confirm any hip
+  for (std::size_t k = 0; k < 4U; ++k) {
+    gate.ObserveHipFeedback(k, true, 1U);
+  }
+  EXPECT_EQ(gate.ConfirmedMask(), 0U);
+  EXPECT_FALSE(gate.AllHipsConfirmed());
+
+  // 2) Incremented count with invalid/fault state must not confirm
+  gate.ObserveHipFeedback(0U, false, 2U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0U);
+  EXPECT_FALSE(gate.AllHipsConfirmed());
+
+  // 3) First 3 hips confirm; 4th still pending
+  for (std::size_t k = 0; k < 3U; ++k) {
+    gate.ObserveHipFeedback(k, true, 2U);
+  }
+  EXPECT_EQ(gate.ConfirmedMask(), 0x07U);
+  EXPECT_FALSE(gate.AllHipsConfirmed());
+
+  // 4) All 4 confirm
+  gate.ObserveHipFeedback(3U, true, 2U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0x0FU);
+  EXPECT_TRUE(gate.AllHipsConfirmed());
+
+  // 5) Reset clears masks; had_rx=false -> 1U and 32-bit wrap 0xFFFFFFFF -> 0U also confirm
+  gate.Reset();
+  EXPECT_EQ(gate.EnabledMask(), 0U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0U);
+  gate.OnHipEnabled(0U, false, 99U);
+  gate.OnHipEnabled(1U, true, 0xFFFFFFFFU);
+  gate.ObserveHipFeedback(0U, true, 1U);
+  gate.ObserveHipFeedback(1U, true, 0U);
+  EXPECT_EQ(gate.ConfirmedMask(), 0x03U);
+}
+
 }  // namespace

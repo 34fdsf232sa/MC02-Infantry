@@ -718,6 +718,10 @@ EnableStepStatus ChassisBalanceApp::StepPacedEnable() {
     if (StopRequestedLocked()) {
       return EnableStepStatus::kStopped;
     }
+    drivers::MitFeedback pre_fb{};
+    std::uint32_t pre_ms = 0, pre_cnt = 0;
+    std::uint8_t pre_b = 0;
+    const bool pre_seen = ReadHipSnapshot(k, pre_fb, pre_ms, pre_b, pre_cnt);
     if (target_bus[k] >= kCanBusCount || can_[target_bus[k]] == nullptr ||
         !SendStdFrame(can_[target_bus[k]], hip_ids_[k], drivers::kEnableFrame)) {
       ++active_tx_fail_count_;
@@ -728,55 +732,130 @@ EnableStepStatus ChassisBalanceApp::StepPacedEnable() {
     enabled_hip_buses_[k] = static_cast<std::uint8_t>(target_bus[k]);
     enable_hip_mask_ =
         static_cast<std::uint8_t>(enable_hip_mask_ & static_cast<std::uint8_t>(~static_cast<std::uint8_t>(1U << k)));
+    warmup_fb_gate_.OnHipEnabled(k, pre_seen, pre_cnt);
   }
   return EnableStepStatus::kOk;
 }
 
-bool ChassisBalanceApp::SendZeroWheelCurrents(bool send_fallback_if_unseen) {
+EnableStepStatus ChassisBalanceApp::StepPacedWarmupQuery() {
+  if (StopRequestedLocked()) {
+    return EnableStepStatus::kStopped;
+  }
+  std::array<std::size_t, control::kRlNumHips> target_bus{
+      kCanBusCount, kCanBusCount, kCanBusCount, kCanBusCount};
+  std::array<std::uint8_t, control::kRlNumHips> bus_masks{};
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    drivers::MitFeedback fb{};
+    std::uint32_t ms = 0, cnt = 0;
+    std::uint8_t b = 0;
+    std::size_t exact_bus = kCanBusCount;
+    if (ReadHipSnapshot(k, fb, ms, b, cnt) && b < kCanBusCount) {
+      exact_bus = b;
+    } else if (hip_slots_[k].bus_known.load(std::memory_order_acquire)) {
+      const std::uint8_t kb = hip_slots_[k].known_bus.load(std::memory_order_relaxed);
+      if (kb < kCanBusCount) {
+        exact_bus = kb;
+      }
+    } else if ((enabled_hip_mask_ & static_cast<std::uint8_t>(1U << k)) != 0U &&
+               enabled_hip_buses_[k] < kCanBusCount) {
+      exact_bus = enabled_hip_buses_[k];
+    }
+    if (exact_bus >= kCanBusCount || can_[exact_bus] == nullptr) {
+      ++active_tx_fail_count_;
+      return EnableStepStatus::kTxFailed;
+    }
+    target_bus[k] = exact_bus;
+    bus_masks[k] = static_cast<std::uint8_t>(1U << exact_bus);
+  }
+
+  const std::uint8_t picked = hip_tx_scheduler_.PickForTick(bus_masks);
+  if (picked == 0U) {
+    ++active_tx_fail_count_;
+    return EnableStepStatus::kTxFailed;
+  }
+
+  const drivers::MitCommand zero_cmd{};
+  const drivers::CanPayload zero_payload = drivers::EncodeCommand(zero_cmd, hip_range_);
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if ((picked & static_cast<std::uint8_t>(1U << k)) == 0U) {
+      continue;
+    }
+    if (StopRequestedLocked()) {
+      return EnableStepStatus::kStopped;
+    }
+    if (target_bus[k] >= kCanBusCount || can_[target_bus[k]] == nullptr ||
+        !SendStdFrame(can_[target_bus[k]], hip_ids_[k], zero_payload)) {
+      ++active_tx_fail_count_;
+      return EnableStepStatus::kTxFailed;
+    }
+  }
+  return EnableStepStatus::kOk;
+}
+
+WheelZeroStatus ChassisBalanceApp::SendZeroWheelCurrents(bool send_fallback_if_unseen,
+                                                         bool require_all_wheels) {
   if (!send_fallback_if_unseen && StopRequestedLocked()) {
-    return false;
+    return WheelZeroStatus::kStopped;
   }
   const drivers::CanPayload zero_dji = drivers::EncodeDjiCurrentFrame({0, 0, 0, 0});
-  std::array<bool, kCanBusCount> sent{false, false, false};
+  std::array<bool, kCanBusCount> bus_needed{false, false, false};
   bool any = false;
   for (std::size_t w = 0; w < control::kRlNumWheels; ++w) {
     drivers::DjiFeedback fb{};
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t b = 0;
-    if (ReadWheelSnapshot(w, fb, ms, b, cnt) && b < kCanBusCount && can_[b] != nullptr) {
-      any = true;
-      if (!sent[b]) {
-        if (!send_fallback_if_unseen && StopRequestedLocked()) {
-          return false;
-        }
-        if (!SendStdFrame(can_[b], drivers::kDjiGroup1TxId, zero_dji)) {
-          if (!send_fallback_if_unseen) {
-            ++active_tx_fail_count_;
-          }
-          return false;
-        }
-        sent[b] = true;
+    if (!ReadWheelSnapshot(w, fb, ms, b, cnt) || b >= kCanBusCount) {
+      if (require_all_wheels) {
+        return WheelZeroStatus::kMissingRoute;
       }
+      continue;
     }
+    if (can_[b] == nullptr) {
+      if (require_all_wheels) {
+        ++active_tx_fail_count_;
+        return WheelZeroStatus::kTxFailed;
+      }
+      continue;
+    }
+    bus_needed[b] = true;
+    any = true;
   }
   if (!any) {
     if (send_fallback_if_unseen) {
       const std::size_t fb_bus = DefaultWheelBus();
       if (fb_bus < kCanBusCount && can_[fb_bus] != nullptr) {
-        return SendStdFrame(can_[fb_bus], drivers::kDjiGroup1TxId, zero_dji);
+        return SendStdFrame(can_[fb_bus], drivers::kDjiGroup1TxId, zero_dji)
+                   ? WheelZeroStatus::kOk
+                   : WheelZeroStatus::kTxFailed;
       }
-      return false;
+      return WheelZeroStatus::kTxFailed;
+    }
+    return WheelZeroStatus::kMissingRoute;
+  }
+  for (std::size_t b = 0; b < kCanBusCount; ++b) {
+    if (!bus_needed[b]) {
+      continue;
+    }
+    if (!send_fallback_if_unseen && StopRequestedLocked()) {
+      return WheelZeroStatus::kStopped;
+    }
+    if (!SendStdFrame(can_[b], drivers::kDjiGroup1TxId, zero_dji)) {
+      if (!send_fallback_if_unseen) {
+        ++active_tx_fail_count_;
+      }
+      return WheelZeroStatus::kTxFailed;
     }
     if (motors_hw_enabled_) {
-      ++active_tx_fail_count_;
+      active_wheel_bus_mask_ =
+          static_cast<std::uint8_t>(active_wheel_bus_mask_ | static_cast<std::uint8_t>(1U << b));
     }
-    return false;
   }
-  return true;
+  return WheelZeroStatus::kOk;
 }
 
 void ChassisBalanceApp::StartPacedDisable() {
   warmup_ticks_remaining_ = 0U;
+  warmup_fb_gate_.Reset();
   enable_hip_mask_ = 0U;
   motors_hw_enabled_ = false;
   pending_ping_mask_ = 0U;
@@ -1015,6 +1094,8 @@ void ChassisBalanceApp::TaskLoop() {
     state.up_in_body = imu_state_.up_in_body;
     state.imu_online = imu_state_.online;
 
+    std::array<std::uint32_t, control::kRlNumHips> tick_hip_rx_counts{};
+    std::array<bool, control::kRlNumHips> tick_hip_valid{};
     bool all_hips_fresh = true;
     for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
       drivers::MitFeedback fb{};
@@ -1024,7 +1105,11 @@ void ChassisBalanceApp::TaskLoop() {
         const float sgn = hip_signs_[k] >= 0.0f ? 1.0f : -1.0f;
         state.q_hip[k] = sgn * (fb.position - hip_zero_offsets_[k]);
         state.dq_hip[k] = sgn * fb.velocity;
-        if (drivers::SafeElapsedMs(now_ms, last_ms) > kMotorTimeoutMs || (fb.state >= 8U)) {
+        const bool hip_valid =
+            (drivers::SafeElapsedMs(now_ms, last_ms) <= kMotorTimeoutMs) && (fb.state < 8U);
+        tick_hip_rx_counts[k] = cnt;
+        tick_hip_valid[k] = hip_valid;
+        if (!hip_valid) {
           all_hips_fresh = false;
         }
       } else {
@@ -1185,19 +1270,19 @@ void ChassisBalanceApp::TaskLoop() {
             (!motors_hw_enabled_) || (warmup_ticks_remaining_ > 0U) ||
             (controller_.Mode() != control::RlMode::kActive);
         const auto pre_fault = controller_.ValidateState(state, strict_tilt);
-        const auto abort_tx_fault = [&](bool count_fail) {
-          if (count_fail) {
+        const auto abort_fault = [&](control::RlFault fault, bool count_tx_fail) {
+          if (count_tx_fail) {
             ++active_tx_fail_count_;
           }
-          last_fault_ = control::RlFault::kCanTxFailed;
-          controller_.ForceFault(control::RlFault::kCanTxFailed);
+          last_fault_ = fault;
+          controller_.ForceFault(fault);
           deadman_gate_.Latch(latest_cmd_seq_, true);
           StartPacedDisable();
           warmup_ticks_remaining_ = 0U;
           enable_hip_mask_ = 0U;
           ctrl_out = control::RlChassisOutput{};
           ctrl_out.mode = control::RlMode::kFault;
-          ctrl_out.fault = control::RlFault::kCanTxFailed;
+          ctrl_out.fault = fault;
           if (bench_override_active_) {
             bench_override_active_ = false;
             armed_.store(false, std::memory_order_seq_cst);
@@ -1224,48 +1309,45 @@ void ChassisBalanceApp::TaskLoop() {
         } else {
           if (!motors_hw_enabled_) {
             motors_hw_enabled_ = true;
+            warmup_fb_gate_.Reset();
+            enabled_hip_mask_ = 0U;
             enable_hip_mask_ = 0x0FU;
             warmup_ticks_remaining_ = kHipEnableWarmupTicks;
             pending_ping_mask_ = 0U;
             pending_ping_broadcast_ = false;
+          } else {
+            for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+              warmup_fb_gate_.ObserveHipFeedback(k, tick_hip_valid[k], tick_hip_rx_counts[k]);
+            }
           }
 
           if (warmup_ticks_remaining_ > 0U) {
             --warmup_ticks_remaining_;
-            if (!SendZeroWheelCurrents(false)) {
-              if (StopRequestedLocked()) {
-                StartPacedDisable();
-                ctrl_out = control::RlChassisOutput{};
-              } else {
-                abort_tx_fault(false);
-              }
+            const WheelZeroStatus wz_st = SendZeroWheelCurrents(false, true);
+            if (wz_st == WheelZeroStatus::kStopped) {
+              StartPacedDisable();
+              ctrl_out = control::RlChassisOutput{};
+            } else if (wz_st == WheelZeroStatus::kMissingRoute) {
+              abort_fault(control::RlFault::kWheelTimeout, false);
+            } else if (wz_st == WheelZeroStatus::kTxFailed) {
+              abort_fault(control::RlFault::kCanTxFailed, false);
             } else {
-              bool tx_fault = false;
-              bool tx_stopped = false;
-              if (enable_hip_mask_ != 0U) {
-                const EnableStepStatus est = StepPacedEnable();
-                if (est == EnableStepStatus::kStopped) {
-                  tx_stopped = true;
-                } else if (est == EnableStepStatus::kTxFailed) {
-                  tx_fault = true;
-                }
-              } else if (StopRequestedLocked()) {
-                tx_stopped = true;
-              } else {
-                StepPacedHipPing(0x0FU, false);
-              }
-              if (tx_stopped) {
+              const EnableStepStatus est =
+                  (enable_hip_mask_ != 0U) ? StepPacedEnable() : StepPacedWarmupQuery();
+              if (est == EnableStepStatus::kStopped) {
                 StartPacedDisable();
                 ctrl_out = control::RlChassisOutput{};
-              } else if (tx_fault) {
-                abort_tx_fault(false);
+              } else if (est == EnableStepStatus::kTxFailed) {
+                abort_fault(control::RlFault::kCanTxFailed, false);
               } else {
                 control::RlChassisCommand hold_dis{};
                 ctrl_out = controller_.Step(state, hold_dis, nullptr, nullptr);
               }
             }
           } else if ((enabled_hip_mask_ & 0x0FU) != 0x0FU || enable_hip_mask_ != 0U) {
-            abort_tx_fault(true);
+            abort_fault(control::RlFault::kCanTxFailed, true);
+          } else if (!warmup_fb_gate_.AllHipsConfirmed()) {
+            abort_fault(control::RlFault::kHipTimeout, false);
           } else {
             RlPolicyRunner::CallbackBinding binding{&policy_runner_,
                                                     controller_.Params().model_kind};
@@ -1288,7 +1370,7 @@ void ChassisBalanceApp::TaskLoop() {
                 StartPacedDisable();
                 ctrl_out = control::RlChassisOutput{};
               } else if (tx_st != ActiveTxStatus::kOk) {
-                abort_tx_fault(false);
+                abort_fault(control::RlFault::kCanTxFailed, false);
               }
             }
           }
@@ -1321,12 +1403,20 @@ void ChassisBalanceApp::TaskLoop() {
   }
 }
 
+bool ChassisBalanceApp::TryCopyTelemetry(TelemetrySnapshot& out,
+                                         std::uint32_t timeout_ms) const {
+  if (ctrl_mutex_ != nullptr &&
+      xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) {
+    out = telemetry_;
+    xSemaphoreGive(ctrl_mutex_);
+    return true;
+  }
+  return false;
+}
+
 TelemetrySnapshot ChassisBalanceApp::CopyTelemetry() const {
   TelemetrySnapshot snap{};
-  if (xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-    snap = telemetry_;
-    xSemaphoreGive(ctrl_mutex_);
-  }
+  TryCopyTelemetry(snap, 20U);
   return snap;
 }
 
@@ -2324,7 +2414,12 @@ int ChassisBalanceApp::CmdDiag(int argc, char** argv) {
   while (drivers::SafeElapsedMs(
              static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds()), t0) <
          static_cast<std::uint32_t>(secs * 1000)) {
-    const TelemetrySnapshot t = CopyTelemetry();
+    TelemetrySnapshot t{};
+    if (!TryCopyTelemetry(t, 50U)) {
+      STDIO::Printf<"  [busy] ctrl_mutex 超时，跳过本帧\r\n">();
+      LibXR::Thread::Sleep(80);
+      continue;
+    }
     char p_s[12], r_s[12], ux_s[12], uz_s[12], q0[12], q1[12], q2[12], q3[12], wl[12], wr[12];
     FmtFixed(r_s, sizeof(r_s), t.imu.rpy.roll * kRadToDeg, 1);
     FmtFixed(p_s, sizeof(p_s), t.imu.rpy.pitch * kRadToDeg, 1);
@@ -3115,7 +3210,10 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
     }
     sub_ticks = 0;
 
-    const TelemetrySnapshot t = CopyTelemetry();
+    TelemetrySnapshot t{};
+    if (!TryCopyTelemetry(t, 20U)) {
+      continue;
+    }
     char p_s[12], r_s[12], wl[12], wr[12], tl[12], tr[12];
     FmtFixed(r_s, sizeof(r_s), t.imu.rpy.roll * kRadToDeg, 1);
     FmtFixed(p_s, sizeof(p_s), t.imu.rpy.pitch * kRadToDeg, 1);

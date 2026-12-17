@@ -52,6 +52,13 @@ enum class ActiveTxStatus : std::uint8_t {
   kWheelTxFailed = 3,
 };
 
+enum class WheelZeroStatus : std::uint8_t {
+  kOk = 0,
+  kStopped = 1,
+  kMissingRoute = 2,
+  kTxFailed = 3,
+};
+
 using RemoteStateGetter = ds5_remote::RemoteState (*)(void* ctx, std::uint32_t now_ms);
 
 struct ImuSnapshot {
@@ -162,13 +169,16 @@ class ChassisBalanceApp {
   void MarkConfigModifiedLocked(bool clear_profile);
   void StartPacedDisable();
   EnableStepStatus StepPacedEnable();
+  EnableStepStatus StepPacedWarmupQuery();
   std::uint8_t StepPacedHipPing(std::uint8_t candidate_hip_mask, bool broadcast_unknown_buses);
-  bool SendZeroWheelCurrents(bool send_fallback_if_unseen = true);
+  WheelZeroStatus SendZeroWheelCurrents(bool send_fallback_if_unseen = true,
+                                        bool require_all_wheels = false);
   ActiveTxStatus SendActiveControl(const control::RlChassisOutput& out);
   std::uint32_t CurrentCmdSeq(std::uint32_t now_ms) const;
   bool ApplySafeProfileLocked(int idx);
   const char* ActiveProfileName() const;
 
+  bool TryCopyTelemetry(TelemetrySnapshot& out, std::uint32_t timeout_ms = 50U) const;
   TelemetrySnapshot CopyTelemetry() const;
 
   // CLI 子命令
@@ -239,6 +249,7 @@ class ChassisBalanceApp {
   drivers::DeadmanGate deadman_gate_{};
   drivers::StopGenerationGate stop_gen_{};
   drivers::DisableRetryTracker disable_tracker_{};
+  drivers::WarmupFeedbackGate warmup_fb_gate_{};
   control::RlFault last_fault_ = control::RlFault::kNone;
   std::uint32_t latest_cmd_seq_ = 0U;
   std::uint32_t active_run_gen_ = 0U;

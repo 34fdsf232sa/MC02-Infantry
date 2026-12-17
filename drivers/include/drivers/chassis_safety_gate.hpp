@@ -309,4 +309,51 @@ class DisableRetryTracker {
   std::uint32_t tx_fail_count_ = 0U;
 };
 
+class WarmupFeedbackGate {
+ public:
+  void Reset() {
+    enabled_mask_ = 0U;
+    fresh_mask_ = 0U;
+    enable_rx_counts_.fill(0U);
+  }
+
+  void OnHipEnabled(std::size_t idx, bool had_rx, std::uint32_t pre_rx_count) {
+    if (idx >= kHipSchedulerMaxHips) {
+      return;
+    }
+    const auto bit = static_cast<std::uint8_t>(1U << idx);
+    enabled_mask_ = static_cast<std::uint8_t>(enabled_mask_ | bit);
+    fresh_mask_ = static_cast<std::uint8_t>(fresh_mask_ & static_cast<std::uint8_t>(~bit));
+    enable_rx_counts_[idx] = had_rx ? pre_rx_count : 0U;
+  }
+
+  void ObserveHipFeedback(std::size_t idx, bool fresh_and_valid, std::uint32_t rx_count) {
+    if (idx >= kHipSchedulerMaxHips) {
+      return;
+    }
+    const auto bit = static_cast<std::uint8_t>(1U << idx);
+    if ((enabled_mask_ & bit) == 0U) {
+      return;
+    }
+    if (!fresh_and_valid) {
+      fresh_mask_ = static_cast<std::uint8_t>(fresh_mask_ & static_cast<std::uint8_t>(~bit));
+      return;
+    }
+    if (rx_count != enable_rx_counts_[idx]) {
+      fresh_mask_ = static_cast<std::uint8_t>(fresh_mask_ | bit);
+    }
+  }
+
+  bool AllHipsConfirmed() const {
+    return (enabled_mask_ & 0x0FU) == 0x0FU && (fresh_mask_ & 0x0FU) == 0x0FU;
+  }
+  std::uint8_t ConfirmedMask() const { return static_cast<std::uint8_t>(fresh_mask_ & 0x0FU); }
+  std::uint8_t EnabledMask() const { return static_cast<std::uint8_t>(enabled_mask_ & 0x0FU); }
+
+ private:
+  std::uint8_t enabled_mask_ = 0U;
+  std::uint8_t fresh_mask_ = 0U;
+  std::array<std::uint32_t, kHipSchedulerMaxHips> enable_rx_counts_{0U, 0U, 0U, 0U};
+};
+
 }  // namespace drivers
