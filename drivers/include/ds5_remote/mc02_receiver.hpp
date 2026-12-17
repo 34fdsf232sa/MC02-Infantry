@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "drivers/chassis_safety_gate.hpp"
 #include "ds5_remote/protocol.h"
 
 namespace ds5_remote {
@@ -29,6 +30,7 @@ struct RemoteState {
   bool bt_connected = false;
   bool enabled = false;  // 链路未超时 && 蓝牙在线 && L1 使能键按住
   bool online = false;   // UART 帧未超时
+  std::uint32_t cmd_frame_count = 0;  // 仅统计有效 0x01 手柄控制帧序列数
 };
 
 class Receiver {
@@ -76,7 +78,8 @@ class Receiver {
 
   RemoteState Snapshot(std::uint32_t now_ms) const {
     RemoteState s{};
-    if (!has_frame_ || (now_ms - last_rx_ms_) > timeout_ms_) {
+    s.cmd_frame_count = valid_cmd_frames_;
+    if (!has_frame_ || drivers::SafeElapsedMs(now_ms, last_rx_ms_) > timeout_ms_) {
       return s;  // 超时：返回全零且 online=false, enabled=false
     }
     s.online = true;
@@ -281,6 +284,7 @@ class Receiver {
         std::memcpy(&last_frame_, buf_.data(), sizeof(last_frame_));
         last_rx_ms_ = now_ms;
         has_frame_ = true;
+        ++valid_cmd_frames_;
         ++valid_frames_;
       } else if (msg_type == DS5_MSG_APP_CMD_UP) {
         ds5_app_cmd_frame_t app_cmd{};
@@ -310,6 +314,7 @@ class Receiver {
   std::size_t cmd_q_head_ = 0;
   std::size_t cmd_q_count_ = 0;
   std::uint32_t valid_frames_ = 0;
+  std::uint32_t valid_cmd_frames_ = 0;
   std::uint32_t valid_app_cmds_ = 0;
   std::uint32_t dropped_app_cmds_ = 0;
   std::uint32_t crc_errors_ = 0;

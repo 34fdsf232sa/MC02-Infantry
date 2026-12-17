@@ -72,8 +72,10 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 # Add project symbols (macros)
+set(MC02_BOOT_SAFE_PROFILE "-1" CACHE STRING "Optional boot-time safe profile index (0..5, -1=disabled)")
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
+    MC02_BOOT_SAFE_PROFILE=${MC02_BOOT_SAFE_PROFILE}
 )
 
 # Remove wrong libob.a library dependency when using cpp files

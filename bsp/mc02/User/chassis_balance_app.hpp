@@ -25,6 +25,7 @@
 #include "control/mahony_ahrs.hpp"
 #include "control/rl_chassis_controller.hpp"
 #include "drivers/bmi088_codec.hpp"
+#include "drivers/chassis_safety_gate.hpp"
 #include "drivers/dji_motor.hpp"
 #include "drivers/hip_can_scheduler.hpp"
 #include "drivers/mit_motor.hpp"
@@ -144,11 +145,13 @@ class ChassisBalanceApp {
   std::uint8_t PickScheduledHipMask(std::uint8_t candidate_mask,
                                     std::array<std::size_t, control::kRlNumHips>& buses_out);
   void StartPacedDisable();
-  bool StepPacedDisable();
   bool StepPacedEnable();
   std::uint8_t StepPacedHipPing(std::uint8_t candidate_hip_mask, bool broadcast_unknown_buses);
   void SendZeroWheelCurrents(bool send_fallback_if_unseen = true);
   void SendActiveControl(const control::RlChassisOutput& out);
+  std::uint32_t CurrentCmdSeq(std::uint32_t now_ms) const;
+  bool ApplySafeProfileLocked(int idx);
+  const char* ActiveProfileName() const;
 
   TelemetrySnapshot CopyTelemetry() const;
 
@@ -158,6 +161,7 @@ class ChassisBalanceApp {
   int CmdDiag(int argc, char** argv);
   int CmdModel(int argc, char** argv);
   int CmdMode(int argc, char** argv);
+  int CmdProfile(int argc, char** argv);
   int CmdTune(int argc, char** argv);
   int CmdDump();
   int CmdZero(int argc, char** argv);
@@ -216,13 +220,23 @@ class ChassisBalanceApp {
   control::RlChassisCommand bench_cmd_{};
 
   drivers::HipCanScheduler hip_tx_scheduler_{};
+  drivers::DeadmanGate deadman_gate_{};
+  drivers::StopGenerationGate stop_gen_{};
+  drivers::DisableRetryTracker disable_tracker_{};
+  control::RlFault last_fault_ = control::RlFault::kNone;
+  std::uint32_t latest_cmd_seq_ = 0U;
+
   std::uint32_t warmup_ticks_remaining_ = 0;
   std::uint32_t idle_ping_div_ = 0;
   std::uint8_t enable_hip_mask_ = 0U;
-  std::uint8_t disable_passes_left_ = 0U;
-  std::uint8_t disable_hip_mask_ = 0U;
+  std::uint8_t enabled_hip_mask_ = 0U;
+  std::array<std::uint8_t, control::kRlNumHips> enabled_hip_buses_{
+      drivers::DisableRetryTracker::kUnknownBus, drivers::DisableRetryTracker::kUnknownBus,
+      drivers::DisableRetryTracker::kUnknownBus, drivers::DisableRetryTracker::kUnknownBus};
+  std::uint8_t active_wheel_bus_mask_ = 0U;
   bool motors_hw_enabled_ = false;
-  bool require_deadman_release_ = true;
+  int active_profile_idx_ = -1;
+  int default_run_s_ = 6;
 
   std::atomic<bool> started_{false};
   std::atomic<bool> armed_{false};
@@ -247,10 +261,12 @@ class ChassisBalanceApp {
   std::atomic<bool> pending_hip_zero_capture_{false};
   std::uint8_t pending_hip_zero_seq_ = 0;
   std::uint32_t pending_hip_zero_deadline_ms_ = 0;
+  std::uint32_t pending_hip_zero_gen_ = 0;
 
   std::atomic<bool> pending_timed_run_{false};
   std::uint8_t pending_timed_run_seq_ = 0U;
   std::uint32_t pending_timed_run_deadline_ms_ = 0U;
+  std::uint32_t pending_timed_run_gen_ = 0U;
   int pending_timed_run_dur_ms_ = 0;
   control::RlChassisCommand pending_timed_run_cmd_{};
 };

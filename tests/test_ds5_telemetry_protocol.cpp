@@ -197,4 +197,25 @@ TEST(Ds5TelemetryProtocolTest, CliOutputSerialization) {
   EXPECT_EQ(decoded.crc16, ds5_crc16_ccitt(down.data(), down.size() - sizeof(std::uint16_t)));
 }
 
+TEST(Ds5TelemetryProtocolTest, CmdFrameCountIgnoresAppCmdsAndSnapshotUsesSafeElapsedMs) {
+  ds5_remote::Receiver rx(80, 0.05f);
+
+  const auto c1 = MakeDs5Cmd(1, 0, 0, 0, DS5_FLAG_BT_CONNECTED);
+  rx.FeedBytes(c1.data(), c1.size(), 100U);
+  const auto s1 = rx.Snapshot(100U);
+  EXPECT_TRUE(s1.online);
+  EXPECT_TRUE(s1.bt_connected);
+  EXPECT_FALSE(s1.enabled);
+  EXPECT_EQ(s1.cmd_frame_count, 1U);
+
+  // 0x02 App 命令不得推进 0x01 手柄控制帧序号
+  const auto app1 = ds5_remote::Receiver::EncodeAppCommand(2U, DS5_ACT_PING_SENSORS);
+  rx.FeedBytes(app1.data(), app1.size(), 105U);
+  EXPECT_EQ(rx.Snapshot(110U).cmd_frame_count, 1U);
+
+  // 允许 5 ms ISR 轻微前倾抖动，但拒绝 >= 2^31 ms 伪新鲜回卷
+  EXPECT_TRUE(rx.Snapshot(96U).online);
+  EXPECT_FALSE(rx.Snapshot(0x80000100U).online);
+}
+
 }  // namespace

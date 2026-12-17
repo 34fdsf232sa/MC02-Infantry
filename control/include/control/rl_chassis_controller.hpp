@@ -225,7 +225,10 @@ class RlChassisController {
   void SetTorqueScale(float scale);
   float TorqueScale() const { return params_.torque_scale; }
 
-  // 500 Hz 主步进函数
+  // 500 Hz 主步进函数与共用前置安全检查（使能前与预热期全程调用）
+  RlFault ValidateState(const RlChassisState& state, bool strict_tilt) const {
+    return CheckSafety(state, strict_tilt);
+  }
   RlChassisOutput Step(const RlChassisState& state, const RlChassisCommand& cmd,
                        RlInferFn infer_fn, void* infer_ctx);
 

@@ -71,6 +71,7 @@ RL_FAULT_NAMES = {
     4: "TiltExceeded",
     5: "JointLimitExceeded",
     6: "InferenceFailed",
+    7: "StandupTimeout",
 }
 
 BALANCE_CSV_COLUMNS = [

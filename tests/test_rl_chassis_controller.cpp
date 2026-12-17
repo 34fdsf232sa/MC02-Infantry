@@ -450,3 +450,29 @@ TEST(RlChassisController, Route2RecordsInvertedAppliedLimitedAndScaledTorqueInto
   EXPECT_TRUE(verified_first_active_obs);
   EXPECT_TRUE(reached_active);
 }
+
+TEST(RlChassisController, PublicValidateStateRejectsBoundariesAndNonFiniteBeforeStep) {
+  const auto params = control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless);
+  control::RlChassisController ctrl(params);
+
+  auto st_ok = MakeNominalState(params);
+  EXPECT_EQ(ctrl.ValidateState(st_ok, true), control::RlFault::kNone);
+
+  auto st_angle = st_ok;
+  st_angle.q_hip[0] = 0.80f;
+  EXPECT_EQ(ctrl.ValidateState(st_angle, true), control::RlFault::kJointLimitExceeded);
+
+  auto st_neg_diff = st_ok;
+  st_neg_diff.q_hip[0] = -0.60f;
+  st_neg_diff.q_hip[1] = 0.56f;
+  EXPECT_EQ(ctrl.ValidateState(st_neg_diff, true), control::RlFault::kJointLimitExceeded);
+
+  auto st_pos_diff = st_ok;
+  st_pos_diff.q_hip[0] = 0.60f;
+  st_pos_diff.q_hip[1] = -0.46f;
+  EXPECT_EQ(ctrl.ValidateState(st_pos_diff, true), control::RlFault::kJointLimitExceeded);
+
+  auto st_nan = st_ok;
+  st_nan.up_in_body[1] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_EQ(ctrl.ValidateState(st_nan, true), control::RlFault::kTiltExceeded);
+}
