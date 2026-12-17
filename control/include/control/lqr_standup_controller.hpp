@@ -37,7 +37,8 @@ inline constexpr double kWheelNoLoadRadS = 61.35;
 struct LqrStandupParams {
   bool headless = true;
   double ramp_s = 1.15;
-  double delay_s = 0.0;  // 单向传输延时 (s), [0.0, 0.020]
+  double nominal_dt = 0.0;  // 名义控制周期 (s)；<=0 时沿用首拍 dt
+  double delay_s = 0.0;     // 单向传输延时 (s), [0.0, 0.020]
   double hip_soft_limit_nm = 23.8;
   double hip_kp = 20.0;
   double hip_kd = 0.85;
@@ -137,6 +138,7 @@ class LQRStandupController {
 
   void Reset(const LqrStandupParams& params);
   void Reset();
+  void OverrideLastPendingTorque(const std::array<double, kLqrActionDim>& applied_tau);
   const LqrStandupParams& Params() const { return params_; }
 
   LqrStandupOutput Step(const std::array<double, 3>& up_in_body,
@@ -167,6 +169,7 @@ class LQRStandupController {
 
   std::size_t pending_count_ = 0u;
   std::array<std::array<double, kLqrActionDim>, kLqrMaxPendingSteps> pending_{};
+  std::array<double, kLqrMaxPendingSteps> pending_dt_{};
 };
 
 }  // namespace control

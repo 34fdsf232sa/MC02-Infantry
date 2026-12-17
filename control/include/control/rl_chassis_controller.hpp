@@ -145,12 +145,12 @@ struct RlChassisParams {
   float min_cmd_dz = -0.05f;  // m
   float max_cmd_dz = 0.05f;   // m
 
-  // 安全保护阈值
+  // 安全保护阈值（v6.3 实测髋角内护栏：单轴 |q|<0.80 rad，同侧前后差 (-1.16, +1.06) rad）
   float start_min_up_z = 0.8660254f;  // 起身与启动最小 cos(tilt) (30°)
   float run_min_up_z = 0.50f;         // 正常行走倾倒切断阈值 cos(tilt) (60°)
-  float hard_hip_angle_limit = 1.35f;
-  float hard_pair_diff_min = -1.55f;
-  float hard_pair_diff_max = 1.45f;
+  float hard_hip_angle_limit = 0.80f;
+  float hard_pair_diff_min = -1.16f;
+  float hard_pair_diff_max = 1.06f;
 };
 
 struct RlChassisState {

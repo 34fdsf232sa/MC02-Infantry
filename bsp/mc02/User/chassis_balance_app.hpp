@@ -192,7 +192,7 @@ class ChassisBalanceApp {
   RlPolicyRunner policy_runner_{};
   control::MahonyAhrs ahrs_{};
   control::RlChassisController controller_{};
-  MitExecMode mit_exec_mode_ = MitExecMode::kImpedance;
+  MitExecMode mit_exec_mode_ = MitExecMode::kPureTorque;
 
   // 线程间同步与状态快照
   mutable SemaphoreHandle_t spi_mutex_ = nullptr;
@@ -222,6 +222,7 @@ class ChassisBalanceApp {
   std::uint8_t disable_passes_left_ = 0U;
   std::uint8_t disable_hip_mask_ = 0U;
   bool motors_hw_enabled_ = false;
+  bool require_deadman_release_ = true;
 
   std::atomic<bool> started_{false};
   std::atomic<bool> armed_{false};
@@ -243,11 +244,11 @@ class ChassisBalanceApp {
   std::atomic<bool> async_imu_ack_ready_{false};
   std::array<std::uint8_t, sizeof(ds5_ack_frame_t)> async_imu_ack_bytes_{};
 
-  bool pending_hip_zero_capture_ = false;
+  std::atomic<bool> pending_hip_zero_capture_{false};
   std::uint8_t pending_hip_zero_seq_ = 0;
   std::uint32_t pending_hip_zero_deadline_ms_ = 0;
 
-  bool pending_timed_run_ = false;
+  std::atomic<bool> pending_timed_run_{false};
   std::uint8_t pending_timed_run_seq_ = 0U;
   std::uint32_t pending_timed_run_deadline_ms_ = 0U;
   int pending_timed_run_dur_ms_ = 0;

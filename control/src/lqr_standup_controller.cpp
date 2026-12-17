@@ -278,6 +278,15 @@ void LQRStandupController::Reset() {
   for (auto& p : pending_) {
     p.fill(0.0);
   }
+  pending_dt_.fill(0.0);
+}
+
+void LQRStandupController::OverrideLastPendingTorque(
+    const std::array<double, kLqrActionDim>& applied_tau) {
+  if (pending_count_ == 0u || !AllFinite(applied_tau.data(), kLqrActionDim)) {
+    return;
+  }
+  pending_[pending_count_ - 1u] = applied_tau;
 }
 
 LqrStandupOutput LQRStandupController::Step(
@@ -388,11 +397,13 @@ LqrStandupOutput LQRStandupController::Step(
   dy *= 0.25;
 
   if (elapsed_ == 0.0) {
-    const long n_pend = std::llround(std::nearbyint((2.0 * params_.delay_s) / dt));
+    const double init_dt = (params_.nominal_dt > 0.0) ? params_.nominal_dt : dt;
+    const long n_pend = std::llround(std::nearbyint((2.0 * params_.delay_s) / init_dt));
     pending_count_ = static_cast<std::size_t>(
         std::clamp<long>(n_pend, 0L, static_cast<long>(kLqrMaxPendingSteps)));
     for (std::size_t i = 0u; i < pending_count_; ++i) {
       pending_[i].fill(0.0);
+      pending_dt_[i] = init_dt;
     }
   }
 
@@ -409,11 +420,19 @@ LqrStandupOutput LQRStandupController::Step(
 
   // 传输延时状态预测器（delay_s == 0 时自动跳过）
   if (pending_count_ > 0u) {
-    const long start_idx_l =
-        std::max<long>(0L, std::llround(std::nearbyint((params_.delay_s - elapsed_) / dt)));
-    const std::size_t start_idx = static_cast<std::size_t>(start_idx_l);
+    std::size_t start_idx = 0u;
+    const double skip_s = params_.delay_s - elapsed_;
+    if (skip_s > 0.0) {
+      double skipped = 0.0;
+      while (start_idx < pending_count_ &&
+             (skipped + 0.5 * pending_dt_[start_idx]) < skip_s) {
+        skipped += pending_dt_[start_idx];
+        ++start_idx;
+      }
+    }
     for (std::size_t idx = start_idx; idx < pending_count_; ++idx) {
       const auto& prev = pending_[idx];
+      const double step_dt = pending_dt_[idx];
       f = ClampD(f, -0.08, 0.93);
       const double cx = PolyVal(fk[3], f);
       const double cz = PolyVal(fk[4], f);
@@ -440,7 +459,7 @@ LqrStandupOutput LQRStandupController::Step(
       const double ty = diag_hip;
       const double tr = 0.5 * (prev[4] - prev[5]);
 
-      const double h = dt / 0.02;
+      const double h = step_dt / 0.02;
       const double j = 0.48 + 0.48 * f * f;
       const double wheel_coupling = 0.35 + 0.33 * f;
       const double n = 0.082 - 0.11 * f + 0.27 * f * f * f;
@@ -452,15 +471,15 @@ LqrStandupOutput LQRStandupController::Step(
       const double dtrim = h * (n * 0.46 * ty);
       wheel += h * (-(0.6 + 0.65 * f) * tc + (0.6 + 0.65 * f) * tp + 2.0 * tw);
 
-      pitch += dt * (pred_gy + 0.5 * dpitch);
+      pitch += step_dt * (pred_gy + 0.5 * dpitch);
       pred_gy += dpitch;
-      a += dt * (da + 0.5 * dcommon);
+      a += step_dt * (da + 0.5 * dcommon);
       da += dcommon;
-      f += dt * (df + 0.5 * dfold);
+      f += step_dt * (df + 0.5 * dfold);
       df += dfold;
-      b += dt * (db + 0.5 * dside);
+      b += step_dt * (db + 0.5 * dside);
       db += dside;
-      y += dt * (dy + 0.5 * dtrim);
+      y += step_dt * (dy + 0.5 * dtrim);
       dy += dtrim;
     }
   }
@@ -544,8 +563,10 @@ LqrStandupOutput LQRStandupController::Step(
   if (pending_count_ > 0u) {
     for (std::size_t i = 1u; i < pending_count_; ++i) {
       pending_[i - 1u] = pending_[i];
+      pending_dt_[i - 1u] = pending_dt_[i];
     }
     pending_[pending_count_ - 1u] = tau;
+    pending_dt_[pending_count_ - 1u] = dt;
   }
 
   // 使用滤波测量姿态评估交接就绪条件（不以预测值代替物理姿态门限）

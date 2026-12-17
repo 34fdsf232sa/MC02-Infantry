@@ -32,6 +32,21 @@ bool IsLqrRoute(StandupMode mode) {
   return mode == StandupMode::kLqrHeadless || mode == StandupMode::kLqrToRlFull;
 }
 
+bool RunPolicyInference(RlInferFn infer_fn, void* infer_ctx, const float* obs,
+                        std::size_t obs_dim, std::array<float, kRlActionDim>& action_out) {
+  std::array<float, kRlActionDim> raw_action{};
+  if (infer_fn == nullptr || !infer_fn(infer_ctx, obs, obs_dim, raw_action)) {
+    return false;
+  }
+  for (std::size_t i = 0; i < kRlActionDim; ++i) {
+    if (!std::isfinite(raw_action[i])) {
+      return false;
+    }
+    action_out[i] = Clamp(raw_action[i], -1.0f, 1.0f);
+  }
+  return true;
+}
+
 }  // namespace
 
 RlChassisParams PresetRlChassisParams(StandupMode mode) {
@@ -53,6 +68,9 @@ RlChassisParams PresetRlChassisParams(StandupMode mode) {
     p.min_cmd_dz = -0.06f;
     p.max_cmd_dz = 0.06f;
     p.start_min_up_z = 0.70f;
+    p.hard_hip_angle_limit = 1.35f;
+    p.hard_pair_diff_min = -1.55f;
+    p.hard_pair_diff_max = 1.45f;
     return p;
   }
 
@@ -65,6 +83,9 @@ RlChassisParams PresetRlChassisParams(StandupMode mode) {
   p.start_min_up_z = 0.8660254f;  // cos(30 deg)
   p.run_min_up_z = 0.50f;         // cos(60 deg)
   p.standup_timeout_s = 4.0f;
+  p.hard_hip_angle_limit = 0.80f;
+  p.hard_pair_diff_min = -1.16f;
+  p.hard_pair_diff_max = 1.06f;
 
   if (IsHeadlessMode(mode)) {
     p.model_kind = RlModelKind::kChassisOnly;
@@ -107,6 +128,9 @@ RlChassisParams PresetRlChassisParams(RlModelKind kind) {
     p.min_cmd_dz = -0.05f;
     p.max_cmd_dz = 0.06f;
     p.start_min_up_z = 0.70f;
+    p.hard_hip_angle_limit = 1.35f;
+    p.hard_pair_diff_min = -1.55f;
+    p.hard_pair_diff_max = 1.45f;
     return p;
   }
   return PresetRlChassisParams(StandupMode::kRlUnifiedHeadless);
@@ -211,6 +235,7 @@ void RlChassisController::Reset() {
   lp.headless = (params_.model_kind == RlModelKind::kChassisOnly) ||
                 IsHeadlessMode(params_.standup_mode);
   lp.ramp_s = static_cast<double>(params_.lqr_ramp_s > 0.0f ? params_.lqr_ramp_s : 1.15f);
+  lp.nominal_dt = 0.005;
   lp.delay_s = static_cast<double>(Clamp(Sanitize(params_.lqr_delay_s), 0.0f, 0.020f));
   lqr_.Reset(lp);
   walk_history_.Reset(lp.headless);
@@ -310,7 +335,18 @@ RlFault RlChassisController::CheckSafety(const RlChassisState& state, bool stric
     return RlFault::kWheelTimeout;
   }
 
-  const float up_z = Sanitize(state.up_in_body[2]);
+  for (std::size_t i = 0; i < 3u; ++i) {
+    if (!std::isfinite(state.gyro_body[i]) || !std::isfinite(state.up_in_body[i])) {
+      return RlFault::kTiltExceeded;
+    }
+  }
+  for (std::size_t j = 0; j < kRlNumWheels; ++j) {
+    if (!std::isfinite(state.dq_wheel[j])) {
+      return RlFault::kJointLimitExceeded;
+    }
+  }
+
+  const float up_z = state.up_in_body[2];
   const float min_up_z = strict_tilt ? params_.start_min_up_z : params_.run_min_up_z;
   if (up_z < min_up_z) {
     return RlFault::kTiltExceeded;
@@ -320,13 +356,13 @@ RlFault RlChassisController::CheckSafety(const RlChassisState& state, bool stric
     if (!std::isfinite(state.q_hip[i]) || !std::isfinite(state.dq_hip[i])) {
       return RlFault::kJointLimitExceeded;
     }
-    if (std::fabs(state.q_hip[i]) > params_.hard_hip_angle_limit) {
+    if (std::fabs(state.q_hip[i]) >= params_.hard_hip_angle_limit) {
       return RlFault::kJointLimitExceeded;
     }
   }
   for (std::size_t leg = 0; leg < 2; ++leg) {
     const float diff = state.q_hip[2u * leg] - state.q_hip[2u * leg + 1u];
-    if (diff < params_.hard_pair_diff_min || diff > params_.hard_pair_diff_max) {
+    if (diff <= params_.hard_pair_diff_min || diff >= params_.hard_pair_diff_max) {
       return RlFault::kJointLimitExceeded;
     }
   }
@@ -436,17 +472,13 @@ RlChassisOutput RlChassisController::StepLegacyDirect(const RlChassisState& stat
       PushHistoryFrame(frame, fdim);
     }
 
-    std::array<float, kRlActionDim> raw_action{};
-    if (infer_fn == nullptr ||
-        !infer_fn(infer_ctx, obs_history_.data(), fdim * kRlHistoryLen, raw_action)) {
+    if (!RunPolicyInference(infer_fn, infer_ctx, obs_history_.data(), fdim * kRlHistoryLen,
+                            last_action_)) {
       mode_ = RlMode::kFault;
       fault_ = RlFault::kInferenceFailed;
       out.mode = mode_;
       out.fault = fault_;
       return out;
-    }
-    for (std::size_t i = 0; i < kRlActionDim; ++i) {
-      last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
     }
     ++policy_steps_;
     out.policy_updated = true;
@@ -565,17 +597,13 @@ RlChassisOutput RlChassisController::StepRlUnified(const RlChassisState& state,
       PushHistoryFrame(frame, fdim);
     }
 
-    std::array<float, kRlActionDim> raw_action{};
-    if (infer_fn == nullptr ||
-        !infer_fn(infer_ctx, obs_history_.data(), fdim * kRlHistoryLen, raw_action)) {
+    if (!RunPolicyInference(infer_fn, infer_ctx, obs_history_.data(), fdim * kRlHistoryLen,
+                            last_action_)) {
       mode_ = RlMode::kFault;
       fault_ = RlFault::kInferenceFailed;
       out.mode = mode_;
       out.fault = fault_;
       return out;
-    }
-    for (std::size_t i = 0; i < kRlActionDim; ++i) {
-      last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
     }
     ++policy_steps_;
     out.policy_updated = true;
@@ -670,6 +698,7 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
     LqrStandupParams lp{};
     lp.headless = headless;
     lp.ramp_s = static_cast<double>(params_.lqr_ramp_s > 0.0f ? params_.lqr_ramp_s : 1.15f);
+    lp.nominal_dt = 0.005;
     lp.delay_s = static_cast<double>(Clamp(Sanitize(params_.lqr_delay_s), 0.0f, 0.020f));
     lqr_.Reset(lp);
     walk_history_.Reset(headless);
@@ -687,17 +716,13 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
       } else {
         PushHistoryFrame(frame, fdim);
       }
-      std::array<float, kRlActionDim> raw_action{};
-      if (infer_fn == nullptr ||
-          !infer_fn(infer_ctx, obs_history_.data(), fdim * kRlHistoryLen, raw_action)) {
+      if (!RunPolicyInference(infer_fn, infer_ctx, obs_history_.data(), fdim * kRlHistoryLen,
+                              last_action_)) {
         mode_ = RlMode::kFault;
         fault_ = RlFault::kInferenceFailed;
         out.mode = mode_;
         out.fault = fault_;
         return out;
-      }
-      for (std::size_t i = 0; i < kRlActionDim; ++i) {
-        last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
       }
       ++policy_steps_;
       out.policy_updated = true;
@@ -787,46 +812,19 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
         headless ? 0.0 : static_cast<double>(state.gimbal_yaw_rate),
         0.0, 0.0, 0.0);
 
-    if (!in_blend_) {
-      if (lqr_out_.ready_for_rl_walk && hist_full) {
-        std::array<float, kRlActionDim> raw_action{};
-        if (infer_fn == nullptr ||
-            !infer_fn(infer_ctx, walk_history_.Obs().data(), kLqrObsDim, raw_action)) {
-          mode_ = RlMode::kFault;
-          fault_ = RlFault::kInferenceFailed;
-          out.mode = mode_;
-          out.fault = fault_;
-          return out;
-        }
-        std::array<double, kRlActionDim> a_d{};
-        for (std::size_t i = 0; i < kRlActionDim; ++i) {
-          last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
-          a_d[i] = static_cast<double>(last_action_[i]);
-        }
-        walk_history_.SetLastAction(a_d);
-        in_blend_ = true;
-        blend_elapsed_ = 0.0f;
-        ++policy_steps_;
-        out.policy_updated = true;
-      } else {
-        walk_history_.RecordApplied(lqr_out_.tau_chassis, q_d, dq_d);
-      }
-    } else {
-      std::array<float, kRlActionDim> raw_action{};
-      if (infer_fn == nullptr ||
-          !infer_fn(infer_ctx, walk_history_.Obs().data(), kLqrObsDim, raw_action)) {
+    if ((!in_blend_ && lqr_out_.ready_for_rl_walk && hist_full) || in_blend_) {
+      if (!RunPolicyInference(infer_fn, infer_ctx, walk_history_.Obs().data(), kLqrObsDim,
+                              last_action_)) {
         mode_ = RlMode::kFault;
         fault_ = RlFault::kInferenceFailed;
         out.mode = mode_;
         out.fault = fault_;
         return out;
       }
-      std::array<double, kRlActionDim> a_d{};
-      for (std::size_t i = 0; i < kRlActionDim; ++i) {
-        last_action_[i] = Clamp(Sanitize(raw_action[i]), -1.0f, 1.0f);
-        a_d[i] = static_cast<double>(last_action_[i]);
+      if (!in_blend_) {
+        in_blend_ = true;
+        blend_elapsed_ = 0.0f;
       }
-      walk_history_.SetLastAction(a_d);
       ++policy_steps_;
       out.policy_updated = true;
     }
@@ -855,17 +853,28 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
                                           (params_.lqr_blend_s > 0.0f ? params_.lqr_blend_s : 0.20f))
                              : Unit(standup_elapsed_s /
                                     (params_.lqr_ramp_s > 0.0f ? params_.lqr_ramp_s : 1.15f));
+  std::array<double, kRlActionDim> applied_tau{};
   for (std::size_t i = 0; i < kRlNumHips; ++i) {
     out.q_hip_target[i] = static_cast<float>(lqr_out_.q_ref_hip[i]);
     out.tau_hip_ff[i] = 0.0f;
     out.tau_hip[i] = Clamp(static_cast<float>(cmd_tau[i]), -params_.hw_hip_torque_limit,
                            params_.hw_hip_torque_limit) *
                      scale;
+    applied_tau[i] = static_cast<double>(out.tau_hip[i]);
   }
   for (std::size_t j = 0; j < kRlNumWheels; ++j) {
     out.tau_wheel[j] = Clamp(static_cast<float>(cmd_tau[kRlNumHips + j]),
                              -params_.hw_wheel_torque_limit, params_.hw_wheel_torque_limit) *
                        scale;
+    applied_tau[kRlNumHips + j] = static_cast<double>(out.tau_wheel[j]);
+  }
+
+  if (lqr_dt > 0.0) {
+    lqr_.OverrideLastPendingTorque(applied_tau);
+  }
+  if (mod10 == 0u) {
+    // 起身与 0.20s 交接期内均以实际限幅+缩放后的施加力矩反推历史动作
+    walk_history_.RecordApplied(applied_tau, q_d, dq_d);
   }
 
   ++standup_ticks_;
@@ -876,6 +885,9 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
       mode_ = RlMode::kActive;
       std::memcpy(obs_history_.data(), walk_history_.Obs().data(),
                   kLqrObsDim * sizeof(float));
+      for (std::size_t i = 0; i < kRlActionDim; ++i) {
+        last_action_[i] = static_cast<float>(walk_history_.LastAction()[i]);
+      }
       history_initialized_ = true;
       decimation_counter_ = standup_ticks_ % params_.policy_decimation;
     }

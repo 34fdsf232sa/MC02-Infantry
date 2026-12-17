@@ -170,3 +170,43 @@ TEST(LqrStandupController, WalkHistoryActorTorqueAndBlendMatchPython) {
     EXPECT_NEAR(blend_tau[i], exp_blend[i], 1e-6);
   }
 }
+
+TEST(LqrStandupController, Alternating4Ms6MsPredictorMaintainsExact40MsWindowAndTorqueOverride) {
+  control::LqrStandupParams p_fixed{};
+  p_fixed.headless = true;
+  p_fixed.ramp_s = 1.15;
+  p_fixed.delay_s = 0.020;
+
+  control::LqrStandupParams p_alt = p_fixed;
+  p_alt.nominal_dt = 0.005;
+
+  control::LQRStandupController ctrl_fixed(p_fixed);
+  control::LQRStandupController ctrl_alt(p_alt);
+  control::LQRStandupController ctrl_override(p_alt);
+
+  const std::array<double, 3> up{-0.04, 0.01, std::sqrt(1.0 - 0.04 * 0.04 - 0.01 * 0.01)};
+  const std::array<double, 3> gyro{0.02, -0.05, 0.03};
+  const std::array<double, 4> q{0.35, -0.15, 0.35, -0.15};
+  const std::array<double, 4> dq{0.1, -0.1, 0.1, -0.1};
+  const std::array<double, 2> dw{0.4, -0.4};
+
+  control::LqrStandupOutput last_fixed{};
+  control::LqrStandupOutput last_alt{};
+  control::LqrStandupOutput last_ovr{};
+  for (int k = 0; k < 20; ++k) {
+    const double dt_alt = (k % 2 == 0) ? 0.004 : 0.006;
+    last_fixed = ctrl_fixed.Step(up, gyro, q, dq, dw, 0.005);
+    last_alt = ctrl_alt.Step(up, gyro, q, dq, dw, dt_alt);
+    last_ovr = ctrl_override.Step(up, gyro, q, dq, dw, dt_alt);
+    ASSERT_TRUE(last_fixed.valid);
+    ASSERT_TRUE(last_alt.valid);
+    ASSERT_TRUE(last_ovr.valid);
+    // 将其中一路控制器的队列尾拍覆写为零力矩（模拟 scale=0 限幅）
+    ctrl_override.OverrideLastPendingTorque({0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+  }
+
+  for (std::size_t i = 0; i < 6; ++i) {
+    EXPECT_NEAR(last_alt.tau_chassis[i], last_fixed.tau_chassis[i], 0.08);
+  }
+  EXPECT_GT(std::fabs(last_ovr.tau_chassis[0] - last_alt.tau_chassis[0]), 0.05);
+}

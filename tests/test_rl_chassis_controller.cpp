@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "control/rl_chassis_controller.hpp"
@@ -303,4 +304,149 @@ TEST(RlChassisController, Route2StandupTimeoutTriggersFault) {
   EXPECT_EQ(out.fault, control::RlFault::kStandupTimeout);
   for (float t : out.tau_hip) EXPECT_FLOAT_EQ(t, 0.0f);
   for (float t : out.tau_wheel) EXPECT_FLOAT_EQ(t, 0.0f);
+}
+
+TEST(RlChassisController, V63InnerHipGuardAcceptsDeepCrouchAndFaultsAtBoundaries) {
+  auto params = control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless);
+  control::RlChassisController ctrl(params);
+  MockPolicy mock{};
+  control::RlChassisCommand cmd{0.0f, 0.0f, 0.0f, true};
+
+  // 允许深蹲姿势（|q|<0.80 且前后差 diff=-1.05 严格在 (-1.16, 1.06) 内）
+  auto st_crouch = MakeNominalState(params);
+  st_crouch.q_hip = {-0.425f, 0.625f, -0.425f, 0.625f};
+  auto out_ok = ctrl.Step(st_crouch, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out_ok.mode, control::RlMode::kSoftStart);
+  EXPECT_EQ(out_ok.fault, control::RlFault::kNone);
+
+  // 单关节恰好到达 0.80 rad 立即触发关节保护
+  ctrl.Reset();
+  auto st_angle = MakeNominalState(params);
+  st_angle.q_hip = {0.80f, -0.20f, 0.425f, -0.225f};
+  auto out_angle = ctrl.Step(st_angle, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out_angle.mode, control::RlMode::kFault);
+  EXPECT_EQ(out_angle.fault, control::RlFault::kJointLimitExceeded);
+
+  // 同侧前后差到达 -1.16 rad 立即触发保护
+  ctrl.Reset();
+  auto st_neg_diff = MakeNominalState(params);
+  st_neg_diff.q_hip = {-0.60f, 0.56f, 0.425f, -0.225f};
+  auto out_neg = ctrl.Step(st_neg_diff, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out_neg.mode, control::RlMode::kFault);
+  EXPECT_EQ(out_neg.fault, control::RlFault::kJointLimitExceeded);
+
+  // 同侧前后差到达 +1.06 rad 立即触发保护
+  ctrl.Reset();
+  auto st_pos_diff = MakeNominalState(params);
+  st_pos_diff.q_hip = {0.60f, -0.46f, 0.425f, -0.225f};
+  auto out_pos = ctrl.Step(st_pos_diff, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out_pos.mode, control::RlMode::kFault);
+  EXPECT_EQ(out_pos.fault, control::RlFault::kJointLimitExceeded);
+}
+
+TEST(RlChassisController, NonFiniteSensorAndInferenceOutputsTriggerImmediateZeroTorqueFault) {
+  const auto params = control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless);
+  control::RlChassisController ctrl(params);
+  MockPolicy mock{};
+  control::RlChassisCommand cmd{0.0f, 0.0f, 0.0f, true};
+
+  auto st_gyro = MakeNominalState(params);
+  st_gyro.gyro_body[1] = std::numeric_limits<float>::quiet_NaN();
+  auto out = ctrl.Step(st_gyro, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out.mode, control::RlMode::kFault);
+  EXPECT_EQ(out.fault, control::RlFault::kTiltExceeded);
+  for (float t : out.tau_hip) EXPECT_FLOAT_EQ(t, 0.0f);
+  for (float t : out.tau_wheel) EXPECT_FLOAT_EQ(t, 0.0f);
+
+  ctrl.Reset();
+  auto st_up = MakeNominalState(params);
+  st_up.up_in_body[0] = std::numeric_limits<float>::infinity();
+  out = ctrl.Step(st_up, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out.mode, control::RlMode::kFault);
+  EXPECT_EQ(out.fault, control::RlFault::kTiltExceeded);
+
+  ctrl.Reset();
+  auto st_whl = MakeNominalState(params);
+  st_whl.dq_wheel[0] = std::numeric_limits<float>::quiet_NaN();
+  out = ctrl.Step(st_whl, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out.mode, control::RlMode::kFault);
+  EXPECT_EQ(out.fault, control::RlFault::kJointLimitExceeded);
+
+  ctrl.Reset();
+  auto st_ok = MakeNominalState(params);
+  mock.next_action = {0.0f, std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f, 0.0f};
+  out = ctrl.Step(st_ok, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out.mode, control::RlMode::kFault);
+  EXPECT_EQ(out.fault, control::RlFault::kInferenceFailed);
+  for (float t : out.tau_hip) EXPECT_FLOAT_EQ(t, 0.0f);
+  for (float t : out.tau_wheel) EXPECT_FLOAT_EQ(t, 0.0f);
+}
+
+TEST(RlChassisController, Route2RecordsInvertedAppliedLimitedAndScaledTorqueIntoWalkHistory) {
+  auto params = control::PresetRlChassisParams(control::StandupMode::kLqrHeadless);
+  params.torque_scale = 0.5f;
+  params.hw_hip_torque_limit = 5.0f;
+  params.standup_timeout_s = 3.0f;
+  control::RlChassisController ctrl(params);
+
+  MockPolicy mock{};
+  mock.next_action = {0.9f, -0.9f, 0.9f, -0.9f, 0.8f, -0.8f};
+
+  auto st = MakeNominalState(params);
+  st.q_hip = {0.425f, -0.225f, 0.425f, -0.225f};
+  control::RlChassisCommand cmd{0.0f, 0.0f, 0.0f, true};
+
+  control::RlChassisOutput prev_50hz_out{};
+  bool verified_first_blend_obs = false;
+  bool verified_mid_blend_obs = false;
+  bool verified_first_active_obs = false;
+  bool reached_active = false;
+  bool prev_in_blend = false;
+
+  for (int tick = 0; tick < 1000; ++tick) {
+    const auto out = ctrl.Step(st, cmd, &MockPolicy::Infer, &mock);
+    ASSERT_NE(out.mode, control::RlMode::kFault);
+
+    if (out.policy_updated) {
+      // 由上一 50 Hz 周期实际限幅+缩放后输出反推预期 last_action
+      std::array<float, 6> expected_last{};
+      for (std::size_t i = 0; i < 4; ++i) {
+        const float res = (prev_50hz_out.tau_hip[i] - params.hip_ff[i]) / params.hip_kp +
+                          (st.q_hip[i] - params.actor_nom_hips[i]);
+        expected_last[i] = std::clamp(res / params.hip_span, -1.0f, 1.0f);
+      }
+      for (std::size_t j = 0; j < 2; ++j) {
+        expected_last[4u + j] =
+            std::clamp(prev_50hz_out.tau_wheel[j] / params.model_wheel_cmd_scale, -1.0f, 1.0f);
+      }
+
+      ASSERT_EQ(mock.last_obs.size(), 145u);
+      for (std::size_t i = 0; i < 6; ++i) {
+        EXPECT_NEAR(mock.last_obs[4u * 29u + 23u + i], expected_last[i], 1e-4f);
+      }
+
+      if (out.lqr_blending && !prev_in_blend) {
+        verified_first_blend_obs = true;
+      } else if (out.lqr_blending) {
+        // 交接期内绝不可直接写入未限幅的 raw actor action (0.9)
+        EXPECT_LT(std::fabs(mock.last_obs[4u * 29u + 23u]), 0.35f);
+        verified_mid_blend_obs = true;
+      } else if (out.mode == control::RlMode::kActive && !verified_first_active_obs) {
+        EXPECT_LT(std::fabs(mock.last_obs[4u * 29u + 23u]), 0.35f);
+        verified_first_active_obs = true;
+        reached_active = true;
+        break;
+      }
+    }
+
+    if ((tick % 10) == 0) {
+      prev_50hz_out = out;
+    }
+    prev_in_blend = out.lqr_blending;
+  }
+
+  EXPECT_TRUE(verified_first_blend_obs);
+  EXPECT_TRUE(verified_mid_blend_obs);
+  EXPECT_TRUE(verified_first_active_obs);
+  EXPECT_TRUE(reached_active);
 }
