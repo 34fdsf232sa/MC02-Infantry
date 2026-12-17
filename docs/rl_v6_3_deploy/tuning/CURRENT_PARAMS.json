@@ -1,0 +1,366 @@
+{
+  "firmware_branch": "feat/rl-v6.3-deploy",
+  "remote_branch": "origin/feat/rl-v6.3-deploy",
+  "commit": "37c42ba",
+  "commit_full": "37c42ba6037af8ac116eb9d3469f79eb5fd91920",
+  "revision": "round_1_3_pre_flash_clearance_candidate",
+  "configuration": "0N_springless_chassis_only_6dof",
+  "deployment_operation_mode": "no_gantry_ground_self_standup_6s_8s_profiles",
+  "owner_selected_first_profile": "p2_stand6_safe",
+  "default_standup_mode": "RL_UNIFIED_HEADLESS",
+  "default_standup_mode_id": 0,
+  "standup_modes": {
+    "RL_UNIFIED_HEADLESS": {
+      "id": 0,
+      "cli": "rl_headless",
+      "model_kind": "kChassisOnly",
+      "obs_dim": 145,
+      "aux_channels_19_22": [0.0, 1.0, 0.0, 0.0]
+    },
+    "LQR_HEADLESS": {
+      "id": 1,
+      "cli": "lqr_headless",
+      "model_kind": "kChassisOnly",
+      "obs_dim": 145,
+      "aux_channels_19_22": [0.0, 1.0, 0.0, 0.0]
+    },
+    "RL_UNIFIED": {
+      "id": 2,
+      "cli": "rl_full",
+      "model_kind": "kFullVehicle",
+      "obs_dim": 145
+    },
+    "LQR_TO_RL_WALK": {
+      "id": 3,
+      "cli": "lqr_full",
+      "model_kind": "kFullVehicle",
+      "obs_dim": 145
+    },
+    "LEGACY_DIRECT": {
+      "id": 4,
+      "cli": "direct",
+      "model_kind": "kFullVehicle",
+      "obs_dim": 145
+    }
+  },
+  "ground_safe_profiles": {
+    "p0": {
+      "name": "dry6",
+      "standup_mode": "RL_UNIFIED_HEADLESS",
+      "cli_mode": "rl_headless",
+      "mit_exec_mode": "tau",
+      "torque_scale": 0.0,
+      "hw_hip_torque_limit_nm": 0.0,
+      "hw_wheel_torque_limit_nm": 0.0,
+      "start_min_up_z": 0.966,
+      "run_min_up_z": 0.866,
+      "standup_timeout_s": 2.5,
+      "hard_hip_angle_limit_rad": 0.80,
+      "hard_pair_diff_rad": [-1.16, 1.06],
+      "default_s": 6
+    },
+    "p1": {
+      "name": "probe6",
+      "standup_mode": "RL_UNIFIED_HEADLESS",
+      "cli_mode": "rl_headless",
+      "mit_exec_mode": "tau",
+      "torque_scale": 0.35,
+      "hw_hip_torque_limit_nm": 10.0,
+      "hw_wheel_torque_limit_nm": 1.5,
+      "start_min_up_z": 0.966,
+      "run_min_up_z": 0.866,
+      "standup_timeout_s": 2.5,
+      "hard_hip_angle_limit_rad": 0.80,
+      "hard_pair_diff_rad": [-1.16, 1.06],
+      "default_s": 6
+    },
+    "p2": {
+      "name": "stand6_safe",
+      "standup_mode": "RL_UNIFIED_HEADLESS",
+      "cli_mode": "rl_headless",
+      "mit_exec_mode": "tau",
+      "torque_scale": 1.0,
+      "hw_hip_torque_limit_nm": 12.5,
+      "hw_wheel_torque_limit_nm": 3.0,
+      "start_min_up_z": 0.940,
+      "run_min_up_z": 0.800,
+      "standup_timeout_s": 3.0,
+      "hard_hip_angle_limit_rad": 0.80,
+      "hard_pair_diff_rad": [-1.16, 1.06],
+      "default_s": 6
+    },
+    "p3": {
+      "name": "stand8_std",
+      "standup_mode": "RL_UNIFIED_HEADLESS",
+      "cli_mode": "rl_headless",
+      "mit_exec_mode": "tau",
+      "torque_scale": 1.0,
+      "hw_hip_torque_limit_nm": 15.5,
+      "hw_wheel_torque_limit_nm": 3.8,
+      "start_min_up_z": 0.906,
+      "run_min_up_z": 0.766,
+      "standup_timeout_s": 3.5,
+      "hard_hip_angle_limit_rad": 0.80,
+      "hard_pair_diff_rad": [-1.16, 1.06],
+      "default_s": 8
+    },
+    "p4": {
+      "name": "stand8_full",
+      "standup_mode": "RL_UNIFIED_HEADLESS",
+      "cli_mode": "rl_headless",
+      "mit_exec_mode": "tau",
+      "torque_scale": 1.0,
+      "hw_hip_torque_limit_nm": 18.0,
+      "hw_wheel_torque_limit_nm": 4.1633,
+      "start_min_up_z": 0.866,
+      "run_min_up_z": 0.707,
+      "standup_timeout_s": 4.0,
+      "hard_hip_angle_limit_rad": 0.80,
+      "hard_pair_diff_rad": [-1.16, 1.06],
+      "default_s": 8
+    },
+    "p5": {
+      "name": "lqr8_safe",
+      "standup_mode": "LQR_HEADLESS",
+      "cli_mode": "lqr_headless",
+      "mit_exec_mode": "tau",
+      "torque_scale": 1.0,
+      "hw_hip_torque_limit_nm": 15.0,
+      "hw_wheel_torque_limit_nm": 3.5,
+      "start_min_up_z": 0.940,
+      "run_min_up_z": 0.766,
+      "standup_timeout_s": 3.0,
+      "lqr_delay_s": 0.0,
+      "hard_hip_angle_limit_rad": 0.80,
+      "hard_pair_diff_rad": [-1.16, 1.06],
+      "default_s": 8
+    }
+  },
+  "control_rates": {
+    "inner_loop_hz": 500,
+    "control_dt_s": 0.002,
+    "policy_hz": 50,
+    "policy_decimation": 10,
+    "lqr_standup_hz": 200
+  },
+  "joint_references_and_pd": {
+    "joint_order": ["LF", "LR", "RF", "RR"],
+    "nom_hips_rad": [0.425, -0.225, 0.425, -0.225],
+    "actor_nom_hips_headless_rad": [0.42644856, -0.23181598, 0.42646477, -0.23071284],
+    "hip_ff_headless_nm": [6.9073735, -7.8605433, 7.0624533, -8.0571839],
+    "height_scaled_hip_ff": true,
+    "hip_kp": 80.0,
+    "hip_kd": 2.6,
+    "hip_span_rad": 0.35,
+    "hip_target_range_rad": [-0.80, 0.80],
+    "pair_diff_rad": [-1.20, 1.10],
+    "mit_exec_mode": "tau",
+    "mit_exec_mode_enum": "kPureTorque"
+  },
+  "limits_and_safety": {
+    "hw_hip_torque_limit_nm": 18.0,
+    "hw_wheel_torque_limit_nm": 4.1633,
+    "model_hip_peak_torque_nm": 24.96,
+    "model_hip_no_load_speed_rad_s": 23.0383,
+    "model_wheel_peak_torque_nm": 4.1633,
+    "model_wheel_cmd_scale_nm": 4.2,
+    "model_wheel_no_load_speed_rad_s": 61.35,
+    "torque_scale": 1.0,
+    "start_min_up_z": 0.8660254,
+    "start_max_tilt_deg": 30.0,
+    "run_min_up_z": 0.50,
+    "run_max_tilt_deg": 60.0,
+    "standup_timeout_s": 4.0,
+    "hard_hip_angle_limit_rad": 0.80,
+    "hard_pair_diff_rad": [-1.16, 1.06],
+    "hard_pair_diff_min": -1.16,
+    "hard_pair_diff_max": 1.06
+  },
+  "route1_crouch_params": {
+    "crouch_ramp_s": 0.90,
+    "crouch_hold_cmd_s": 1.20,
+    "crouch_grace_s": 1.40,
+    "wheel_assist_fade_s": 0.20,
+    "wheel_assist_kp": 18.0,
+    "wheel_assist_kd": 0.55,
+    "wheel_assist_dw_gain": 0.03,
+    "wheel_assist_pitch_bias": 0.06
+  },
+  "route2_lqr_params": {
+    "lqr_ramp_s": 1.15,
+    "lqr_delay_s": 0.0,
+    "lqr_blend_s": 0.20,
+    "lqr_hz": 200,
+    "rl_hz": 50
+  },
+  "hardware_map": {
+    "hip_ids": [5, 3, 4, 2],
+    "hip_signs": [-1.0, -1.0, 1.0, 1.0],
+    "hip_zero_offsets_rad": [0.1679, -1.9874, -0.1683, 1.9870],
+    "wheel_esc_ids": [2, 4],
+    "wheel_signs": [1.0, -1.0],
+    "teleop_limits_app": {
+      "max_vx_m_s": 1.2,
+      "max_wz_rad_s": 2.4,
+      "max_dz_m": 0.05
+    },
+    "controller_cmd_clamps_headless": {
+      "max_cmd_vx_m_s": 0.7,
+      "max_cmd_wz_rad_s": 1.0,
+      "min_cmd_dz_m": -0.05,
+      "max_cmd_dz_m": 0.05
+    }
+  },
+  "cli_commands": {
+    "profile": {
+      "usage": "rl profile [p0|p1|p2|p3|p4|p5|dry6|probe6|stand6_safe|stand8_std|stand8_full|lqr8_safe]",
+      "query_allowed_while_armed": true,
+      "mutation_requires_disarmed": true
+    },
+    "run": {
+      "usage": "rl run [sec 1..30] [vx m/s] [wz rad/s] [dz m]",
+      "omitted_sec_uses_active_profile_default_s": true
+    },
+    "mode": {
+      "usage": "rl mode [rl_headless|lqr_headless|rl_full|lqr_full|direct]",
+      "requires_disarmed": true
+    },
+    "tune": {
+      "usage": "rl tune [kp|kd|scale|hip_lim|whl_lim|timeout|lqr_delay|start_up_z|run_up_z] [val]",
+      "query_allowed_while_armed": true,
+      "mutation_requires_disarmed": true,
+      "bounds": {
+        "kp": [0.0, 300.0],
+        "kd": [0.0, 15.0],
+        "scale": [0.0, 1.0],
+        "hip_lim": [0.0, 18.0],
+        "whl_lim": [0.0, 4.1633],
+        "timeout": [0.0, 30.0],
+        "lqr_delay": [0.0, 0.02],
+        "start_up_z": [0.5, 1.0],
+        "run_up_z": [0.5, 1.0]
+      }
+    },
+    "dump": {
+      "usage": "rl dump",
+      "passive_zero_can_tx": true,
+      "exported_fields": [
+        "uptime_ms", "standup_mode", "profile", "profile_default_s",
+        "rl_mode", "rl_mode_name", "rl_fault", "rl_fault_name", "last_fault",
+        "armed", "hw_enabled", "imu_online", "hips_online", "wheels_online",
+        "full_model", "mit_pure_torque", "stop_incomplete", "disable_tx_fails",
+        "roll_deg", "pitch_deg", "yaw_deg", "up_x", "up_y", "up_z",
+        "gyro_x_rad_s", "gyro_y_rad_s", "gyro_z_rad_s",
+        "q_hip_lf_rad", "q_hip_lr_rad", "q_hip_rf_rad", "q_hip_rr_rad",
+        "tau_hip_lf_nm", "tau_hip_lr_nm", "tau_hip_rf_nm", "tau_hip_rr_nm",
+        "dq_wheel_l_rad_s", "dq_wheel_r_rad_s", "tau_wheel_l_nm", "tau_wheel_r_nm",
+        "cmd_vx_mps", "cmd_wz_rad_s", "cmd_dz_m", "torque_scale",
+        "kp", "kd", "hip_lim", "whl_lim", "start_min_up_z", "run_min_up_z",
+        "standup_timeout_s", "lqr_delay_s", "hard_hip_angle_limit", "hard_pair_diff_min", "hard_pair_diff_max",
+        "loop_hz", "infer_last_us", "infer_max_us",
+        "active_tx_fails", "config_version"
+      ],
+      "busy_error_response": "{\"error\":\"ctrl_mutex_busy\"}"
+    },
+    "passive_diagnostics_zero_can_tx": ["rl status", "rl ping", "rl diag [s]", "rl dump"],
+    "remote_protocol_modes": {
+      "0x02": "DS5_ACT_PING_SENSORS (passive, zero CAN TX)",
+      "0x09": "DS5_ACT_SET_MODEL_AND_MIT (bit0=model, bit1=mit, bit2=route, bit3=legacy_direct)",
+      "0x0F": "DS5_ACT_SET_STANDUP_MODE (arg_u8 = 0..4)"
+    }
+  },
+  "fault_codes": {
+    "0": "None",
+    "1": "ImuTimeout",
+    "2": "HipTimeout",
+    "3": "WheelTimeout",
+    "4": "TiltExceeded",
+    "5": "JointLimitExceeded",
+    "6": "InferenceFailed",
+    "7": "StandupTimeout",
+    "8": "CanTxFailed"
+  },
+  "round_1_3_fixes_summary": [
+    "StepPacedEnable() removes pre-enqueue ReadHipSnapshot; reads post-enqueue baseline on target_bus and fails closed with EnableStepStatus::kFeedbackMissing -> abort_fault(RlFault::kHipTimeout, false)",
+    "WarmupFeedbackGate adds baseline_valid_mask_, expected_buses_, and BaselineValidMask(), requiring both same-bus routing and post-enqueue valid rx_count increment before AllHipsConfirmed() passes",
+    "TaskLoop() tracks tick_hip_buses[k] and passes it to warmup_fb_gate_.ObserveHipFeedback(k, tick_hip_valid[k], tick_hip_buses[k], tick_hip_rx_counts[k])"
+  ],
+  "round_1_2_fixes_summary": [
+    "StepPacedWarmupQuery() removes DefaultHipBus() fallback, verifies exact buses for all 4 hips, per-frame StopRequestedLocked(), and SendStdFrame return value; failures trigger CanTxFailed(8)",
+    "SendZeroWheelCurrents(false, true) verifies both wheel routes exist before sending zero current during warmup; missing route returns kMissingRoute -> WheelTimeout(3) (does not increment active_tx_fails), queue failure -> CanTxFailed(8)",
+    "Added WarmupFeedbackGate in chassis_safety_gate.hpp and StepPacedEnable()/TaskLoop() to enforce fresh (rx_count != pre_rx_count) and valid (age <= 120ms && state < 8) feedback per enabled hip, else HipTimeout(2) (does not increment active_tx_fails), cleanly separating missing/frozen feedback from CAN TX failures",
+    "Added TryCopyTelemetry() to eliminate lock-timeout zero fallbacks in CmdDiag() (50 ms timeout skips frame with busy notice) and CmdRunTimed() (20 ms timeout skips tick print)"
+  ],
+  "round_1_1_fixes_summary": [
+    "Correction 1: Stop propagates through all commits/validations (seq_cst, active_run_gen_ pre/post check with rollback) and before every CAN TX in StepPacedEnable, SendZeroWheelCurrents, and SendActiveControl",
+    "Correction 2: StepPacedEnable and SendActiveControl drop fallback bus guessing and check every SendStdFrame return value; activation requires enabled_hip_mask_ == 0x0F && enable_hip_mask_ == 0; TX/routing failure triggers abort_tx_fault + RlChassisController::ForceFault(RlFault::kCanTxFailed) without clearing via Step(hold_dis)",
+    "Correction 3: DisableRetryTracker::BeginStopMasks() persistently retains unconfirmed stop bus masks across re-stops, feedback loss, and bus switches until actual TX success; all config mutations including wheelmap are blocked while disable_tracker_.Active() || disable_tracker_.StopIncomplete()",
+    "Correction 4: TaskLoop evaluates strict_tilt = !motors_hw_enabled_ || warmup_ticks_remaining_ > 0U || controller_.Mode() != kActive so standup/blend enforces start_min_up_z and Active enforces run_min_up_z",
+    "Correction 5: Added config_version_ and PrepScope/active_prep_count_ to freeze prep-window configs; manual tune/mode/model/scale/mit immediately clears profile to 'custom' (6s); CmdDump (59 fields, exports active_tx_fails/config_version, outputs {\"error\":\"ctrl_mutex_busy\"} and returns 1 on lock failure), PrintStatus, and all read-only queries take a single 50 ms locked atomic snapshot"
+  ],
+  "round_1_0_safety_and_profile_summary": [
+    "Closed all 4 Round 0.5 verification blockers (A-D) via drivers/chassis_safety_gate.hpp + ValidateState pre-enable & 32ms warmup gating",
+    "Blocker A: DeadmanGate requires fresh L1 release (and bt_connected + cmd_frame_count progression) across DisarmAndStop/fault/disconnect; last_fault_ preserved across disabled resets until next clean arm/run",
+    "Blocker B: StopGenerationGate serializes all 24ms waits (0x05/0x0D/CmdRunTimed/rl arm/CmdZero nom), atomic armed_ checks moved inside ctrl_mutex_, and re-checked immediately before StepPacedEnable/SendActiveControl CAN TX",
+    "Blocker C: controller_.ValidateState(state, true) & !disable_tracker_.StopIncomplete() enforced before motors_hw_enabled_=true and on every tick of 32ms hip warmup",
+    "Blocker D: DisableRetryTracker sends immediate 0xFD/0x200 only on exact known/enabled buses (never fallback bus), tracks retries in TaskLoop, and blocks re-arm on StopIncomplete() until clean rl stop",
+    "Replaced local ElapsedMs with drivers::SafeElapsedMs across chassis_balance_app.cpp",
+    "Added 6 no-gantry ground self-standup safe profiles (p0..p5, 6s/8s timed runs) with rl profile CLI & MC02_BOOT_SAFE_PROFILE boot preset macro"
+  ],
+  "nuc_wireless_sync": {
+    "mode": "wifi",
+    "note": "Wi-Fi full-duplex same-subnet capture active: Pico 2 W SoftAP MC02-RL-DAFA (192.168.4.1:14550 UDP) <-> NUC wlp4s0 (192.168.4.101); WPM-PRO-V2 STA (192.168.4.100) polled read-only at 5 Hz via GET /api/state into telemetry/live/wpm_latest.json and telemetry/live/wpm_log_*.csv; mobile client has exclusive BLE",
+    "softap_ssid": "MC02-RL-DAFA",
+    "softap_udp": "192.168.4.1:14550",
+    "nuc_iface": "wlp4s0",
+    "nuc_ip": "192.168.4.101",
+    "wpm_sta_ip": "192.168.4.100",
+    "wpm_poll_hz": 5.0,
+    "status_file": "telemetry/live/SYNC_STATUS.json",
+    "latest_snapshot": "telemetry/live/latest_snapshot.json",
+    "sessions_dir_layout": "telemetry/live/sessions/<YYYYMMDD_HHMMSS>/{telemetry_0x82.csv,bridge_0x84.csv,ack_0x83.jsonl,cli_mirror_0x85.log,raw_frames.bin}",
+    "runs_dir_layout": "telemetry/live/runs/run_<NNN>_<YYYYMMDD_HHMMSS>{.csv,_summary.json}",
+    "wpm_telemetry_files": [
+      "telemetry/live/wpm_latest.json",
+      "telemetry/live/wpm_log_*.csv"
+    ]
+  },
+  "verification": {
+    "v6_headless_w8a16_vs_onnx_max_abs_diff": 0.00760,
+    "v6_full_w8a16_vs_onnx_max_abs_diff": 0.00864,
+    "host_ctest": "104/104 passing",
+    "stm32h723_debug": {
+      "flash_bytes": 855252,
+      "flash_pct": 81.56,
+      "dtcmram_bytes": 116536,
+      "dtcmram_pct": 88.91,
+      "sha256": "73ebdbb52da038aa14921bc6ac3509a1f63b60781d081f77cc4b6b12050538fa"
+    },
+    "stm32h723_release": {
+      "flash_bytes": 803352,
+      "flash_pct": 76.61,
+      "dtcmram_bytes": 116528,
+      "dtcmram_pct": 88.90,
+      "sha256": "292df09fbfb47ec3ff0d45ca850c101330cb3cb8a361908a6f96cefa8333d63c"
+    },
+    "prebuilt_profile_elfs": {
+      "MC02_p1_probe6.elf": {
+        "boot_safe_profile": 1,
+        "sha256": "80694446efde7da5cc03123b7c99b1c11553bdc2e8369769561e348287d37bf6"
+      },
+      "MC02_p2_stand6_safe.elf": {
+        "boot_safe_profile": 2,
+        "sha256": "28a47811cb3b768b6a6cb2b4b9fe2a72e779131124f83b26e7d43c4af9dc8c47"
+      },
+      "MC02_p3_stand8_std.elf": {
+        "boot_safe_profile": 3,
+        "sha256": "b56d0d6c4162e92cbdb8b5131fec573aa38ed6fa3badbebff2f3a44bbd105b6e"
+      },
+      "MC02_p5_lqr8_safe.elf": {
+        "boot_safe_profile": 5,
+        "sha256": "8b5edea36a8d5bb8793968fed8b7c5ab7947bc52db96bc1ee4057805b1d22d19"
+      }
+    },
+    "flashed_v6_3": false
+  }
+}

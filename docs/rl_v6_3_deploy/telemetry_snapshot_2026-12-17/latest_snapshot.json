@@ -1,0 +1,33 @@
+{
+  "updated_utc": "2026-12-17T11:56:49.030+00:00",
+  "source": "nuc_wireless_sync",
+  "sample_count": 0,
+  "csv_file": "/home/zhuo-skadi/Documents/MC02-Balance-Tuning-Sandbox/telemetry/live/sessions/20261217_192751/telemetry_0x82.csv",
+  "streaming": false,
+  "wifi_active": false,
+  "ble_active": false,
+  "latest": null,
+  "bridge": {
+    "host_ts_utc": "2026-12-17T11:53:09.905+00:00",
+    "source": "wifi",
+    "seq": 93,
+    "pico_uptime_ms": 8568697,
+    "bt_connected": 0,
+    "deadman_l1": 0,
+    "mc02_alive": 0,
+    "mac_locked": 1,
+    "ble_connected": 1,
+    "wifi_ap_up": 1,
+    "ds5_battery": 0,
+    "ds5_mac": "14:3A:9A:A0:B4:87",
+    "lx": 0,
+    "ly": 0,
+    "rx": 0,
+    "ry": 0,
+    "l2": 0,
+    "r2": 0,
+    "buttons": 0,
+    "mc02_rx_frames_lo": 834,
+    "uart_tx_frames_lo": 45001
+  }
+}

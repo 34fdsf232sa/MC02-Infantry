@@ -1,0 +1,48 @@
+{
+  "timestamp_utc": "2026-12-17T09:33:01Z",
+  "probe_mode": "read_only",
+  "flashed_v6_3": false,
+  "stm32_usb_cdc_0483_5740_enumerated": false,
+  "live_telemetry_streaming": false,
+  "probes_detected": [
+    {
+      "name": "Horco Horco CMSIS-DAP",
+      "unique_id": "5881742032",
+      "usb_vid_pid": "ef1a:74e5",
+      "pyocd_target": "n/a"
+    }
+  ],
+  "usb_checks": {
+    "stm32_usb_cdc_0483_5740": false,
+    "horco_cmsis_dap_ef1a_74e5": true,
+    "espressif_usb_jtag_303a_1001": true,
+    "raspberry_pi_pico_2e8a_0009": true
+  },
+  "serial_ports": [
+    {
+      "device": "/dev/ttyACM0",
+      "by_id": "usb-Horco_Horco_CMSIS-DAP_5881742032-if01",
+      "passive_rx_bytes_400ms": 0,
+      "role": "CMSIS-DAP CDC-UART"
+    },
+    {
+      "device": "/dev/ttyACM1",
+      "by_id": "usb-Espressif_USB_JTAG_serial_debug_unit_E8:F6:0A:E2:D1:E6-if00",
+      "passive_rx_bytes_400ms": 0,
+      "role": "Espressif USB JTAG/serial debug unit"
+    },
+    {
+      "device": "/dev/ttyACM2",
+      "by_id": "usb-Raspberry_Pi_Pico_48C381C89343DAFA-if00",
+      "passive_rx_bytes_400ms": 93,
+      "role": "Pico 2 W DS5 bridge diagnostic console ([pico_bridge] name=MC02-RL-DAFA bt=0)"
+    }
+  ],
+  "udp_probe": {
+    "endpoint": "192.168.4.1:14550",
+    "timeout_s": 0.5,
+    "host_ap_subnet_192_168_4_x_present": false,
+    "reachable": false,
+    "status": "TimeoutError: timed out"
+  }
+}

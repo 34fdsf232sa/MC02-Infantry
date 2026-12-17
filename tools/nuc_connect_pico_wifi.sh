@@ -41,11 +41,11 @@ echo "正在使用网卡 $IFACE 扫描并连接 $SSID（不更改默认网关）
 nmcli dev wifi rescan ifname "$IFACE" || true
 CON_NAME="pico-${SSID}"
 if nmcli -t -f NAME con show | grep -Fxq "$CON_NAME"; then
-  nmcli con modify "$CON_NAME" connection.interface-name "$IFACE" ipv4.never-default yes ipv6.method ignore
+  nmcli con modify "$CON_NAME" connection.interface-name "$IFACE" connection.autoconnect-priority 100 802-11-wireless.powersave 2 ipv4.never-default yes ipv6.method ignore
   nmcli con up "$CON_NAME"
 else
   nmcli dev wifi connect "$SSID" password "$PASS" ifname "$IFACE" name "$CON_NAME"
-  nmcli con modify "$CON_NAME" ipv4.never-default yes ipv6.method ignore
+  nmcli con modify "$CON_NAME" connection.autoconnect-priority 100 802-11-wireless.powersave 2 ipv4.never-default yes ipv6.method ignore
   nmcli con up "$CON_NAME"
 fi
 
