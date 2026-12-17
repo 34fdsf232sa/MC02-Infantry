@@ -64,10 +64,10 @@ class DeadmanGate {
 
 class StopGenerationGate {
  public:
-  std::uint32_t Capture() const { return gen_.load(std::memory_order_acquire); }
-  std::uint32_t Invalidate() { return gen_.fetch_add(1U, std::memory_order_acq_rel) + 1U; }
+  std::uint32_t Capture() const { return gen_.load(std::memory_order_seq_cst); }
+  std::uint32_t Invalidate() { return gen_.fetch_add(1U, std::memory_order_seq_cst) + 1U; }
   bool Matches(std::uint32_t captured) const {
-    return gen_.load(std::memory_order_acquire) == captured;
+    return gen_.load(std::memory_order_seq_cst) == captured;
   }
 
  private:
@@ -82,43 +82,87 @@ class DisableRetryTracker {
   void BeginStop(const std::array<std::uint8_t, kHipSchedulerMaxHips>& known_or_enabled_buses,
                  std::uint8_t wheel_bus_mask, SendHipFn&& send_hip_fn,
                  SendWheelFn&& send_wheel_fn, std::uint8_t max_retry_ticks = 16U) {
-    hip_buses_.fill(kUnknownBus);
-    initial_hip_mask_ = 0U;
-    pending_hip_mask_ = 0U;
-    passes_left_ = 0U;
-    wheel_bus_mask_ = static_cast<std::uint8_t>(wheel_bus_mask & kAllCanBusesMask);
+    std::array<std::uint8_t, kHipSchedulerMaxHips> hip_bus_masks{};
+    for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
+      if (known_or_enabled_buses[k] < kHipSchedulerMaxBuses) {
+        hip_bus_masks[k] = static_cast<std::uint8_t>(1U << known_or_enabled_buses[k]);
+      }
+    }
+    BeginStopMasks(hip_bus_masks, wheel_bus_mask, static_cast<SendHipFn&&>(send_hip_fn),
+                   static_cast<SendWheelFn&&>(send_wheel_fn), max_retry_ticks);
+  }
+
+  template <typename SendHipFn, typename SendWheelFn>
+  void BeginStopMasks(const std::array<std::uint8_t, kHipSchedulerMaxHips>& hip_bus_masks,
+                      std::uint8_t wheel_bus_mask, SendHipFn&& send_hip_fn,
+                      SendWheelFn&& send_wheel_fn, std::uint8_t max_retry_ticks = 16U) {
+    for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
+      unresolved_hip_bus_masks_[k] = static_cast<std::uint8_t>(
+          (unresolved_hip_bus_masks_[k] | pending_hip_bus_masks_[k]) & kAllCanBusesMask);
+    }
+    unresolved_wheel_bus_mask_ = static_cast<std::uint8_t>(
+        (unresolved_wheel_bus_mask_ | wheel_retry_mask_) & kAllCanBusesMask);
+
+    const std::uint8_t target_wheel_mask = static_cast<std::uint8_t>(
+        (wheel_bus_mask & kAllCanBusesMask) | unresolved_wheel_bus_mask_);
+    std::array<std::uint8_t, kHipSchedulerMaxHips> target_hip_masks{};
+    for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
+      target_hip_masks[k] = static_cast<std::uint8_t>(
+          (hip_bus_masks[k] & kAllCanBusesMask) | unresolved_hip_bus_masks_[k]);
+    }
+
+    const bool prev_incomplete = stop_incomplete_;
+    wheel_bus_mask_ = target_wheel_mask;
     wheel_retry_mask_ = 0U;
-    stop_incomplete_ = false;
+    initial_hip_bus_masks_ = target_hip_masks;
+    initial_hip_mask_ = 0U;
+    pending_hip_bus_masks_.fill(0U);
 
     for (std::size_t b = 0; b < kHipSchedulerMaxBuses; ++b) {
       const auto bit = static_cast<std::uint8_t>(1U << b);
-      if ((wheel_bus_mask_ & bit) == 0U) {
+      if ((target_wheel_mask & bit) == 0U) {
         continue;
       }
-      if (!send_wheel_fn(b)) {
+      if (send_wheel_fn(b)) {
+        unresolved_wheel_bus_mask_ = static_cast<std::uint8_t>(
+            unresolved_wheel_bus_mask_ & static_cast<std::uint8_t>(~bit));
+      } else {
         wheel_retry_mask_ = static_cast<std::uint8_t>(wheel_retry_mask_ | bit);
+        unresolved_wheel_bus_mask_ = static_cast<std::uint8_t>(unresolved_wheel_bus_mask_ | bit);
         ++tx_fail_count_;
       }
     }
 
     bool any_hip_failed = false;
     for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
-      if (known_or_enabled_buses[k] >= kHipSchedulerMaxBuses) {
+      const std::uint8_t mask = target_hip_masks[k];
+      if (mask == 0U) {
         continue;
       }
-      hip_buses_[k] = known_or_enabled_buses[k];
-      const auto bit = static_cast<std::uint8_t>(1U << k);
-      initial_hip_mask_ = static_cast<std::uint8_t>(initial_hip_mask_ | bit);
-      if (!send_hip_fn(k, hip_buses_[k])) {
-        any_hip_failed = true;
-        ++tx_fail_count_;
+      initial_hip_mask_ =
+          static_cast<std::uint8_t>(initial_hip_mask_ | static_cast<std::uint8_t>(1U << k));
+      for (std::size_t b = 0; b < kHipSchedulerMaxBuses; ++b) {
+        const auto bit = static_cast<std::uint8_t>(1U << b);
+        if ((mask & bit) == 0U) {
+          continue;
+        }
+        if (send_hip_fn(k, static_cast<std::uint8_t>(b))) {
+          unresolved_hip_bus_masks_[k] = static_cast<std::uint8_t>(
+              unresolved_hip_bus_masks_[k] & static_cast<std::uint8_t>(~bit));
+        } else {
+          unresolved_hip_bus_masks_[k] =
+              static_cast<std::uint8_t>(unresolved_hip_bus_masks_[k] | bit);
+          any_hip_failed = true;
+          ++tx_fail_count_;
+        }
       }
     }
 
     passes_left_ = any_hip_failed ? 2U : (initial_hip_mask_ != 0U ? 1U : 0U);
-    pending_hip_mask_ = initial_hip_mask_;
+    pending_hip_bus_masks_ = initial_hip_bus_masks_;
     retry_ticks_left_ =
         (passes_left_ > 0U || wheel_retry_mask_ != 0U) ? max_retry_ticks : 0U;
+    stop_incomplete_ = HasUnresolved() || (prev_incomplete && Active());
   }
 
   template <typename SendHipFn, typename SendWheelFn>
@@ -136,51 +180,77 @@ class DisableRetryTracker {
       if (send_wheel_fn(b)) {
         wheel_retry_mask_ =
             static_cast<std::uint8_t>(wheel_retry_mask_ & static_cast<std::uint8_t>(~bit));
+        unresolved_wheel_bus_mask_ = static_cast<std::uint8_t>(
+            unresolved_wheel_bus_mask_ & static_cast<std::uint8_t>(~bit));
       } else {
         wheel_retry_mask_ = static_cast<std::uint8_t>(wheel_retry_mask_ | bit);
+        unresolved_wheel_bus_mask_ = static_cast<std::uint8_t>(unresolved_wheel_bus_mask_ | bit);
         ++tx_fail_count_;
       }
     }
 
-    if (pending_hip_mask_ != 0U) {
+    if (PendingHipMask() != 0U) {
       std::array<std::uint8_t, kHipSchedulerMaxHips> bus_masks{};
+      std::array<std::uint8_t, kHipSchedulerMaxHips> target_bus{};
       for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
-        const auto bit = static_cast<std::uint8_t>(1U << k);
-        if ((pending_hip_mask_ & bit) != 0U && hip_buses_[k] < kHipSchedulerMaxBuses) {
-          bus_masks[k] = static_cast<std::uint8_t>(1U << hip_buses_[k]);
+        const std::uint8_t pending_mask =
+            static_cast<std::uint8_t>(pending_hip_bus_masks_[k] & kAllCanBusesMask);
+        if (pending_mask == 0U) {
+          continue;
+        }
+        const std::uint8_t urgent_mask =
+            static_cast<std::uint8_t>(pending_mask & unresolved_hip_bus_masks_[k]);
+        const std::uint8_t select_mask = (urgent_mask != 0U) ? urgent_mask : pending_mask;
+        for (std::size_t b = 0; b < kHipSchedulerMaxBuses; ++b) {
+          const auto bbit = static_cast<std::uint8_t>(1U << b);
+          if ((select_mask & bbit) != 0U) {
+            bus_masks[k] = bbit;
+            target_bus[k] = static_cast<std::uint8_t>(b);
+            break;
+          }
         }
       }
       const std::uint8_t picked = sched.PickForTick(bus_masks);
       if (picked == 0U) {
-        pending_hip_mask_ = 0U;
+        for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
+          unresolved_hip_bus_masks_[k] = static_cast<std::uint8_t>(
+              (unresolved_hip_bus_masks_[k] | pending_hip_bus_masks_[k]) & kAllCanBusesMask);
+        }
+        pending_hip_bus_masks_.fill(0U);
         passes_left_ = 0U;
         stop_incomplete_ = true;
       } else {
         for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
-          const auto bit = static_cast<std::uint8_t>(1U << k);
-          if ((picked & bit) == 0U) {
+          const auto kbit = static_cast<std::uint8_t>(1U << k);
+          if ((picked & kbit) == 0U) {
             continue;
           }
-          if (send_hip_fn(k, hip_buses_[k])) {
-            pending_hip_mask_ =
-                static_cast<std::uint8_t>(pending_hip_mask_ & static_cast<std::uint8_t>(~bit));
+          const std::uint8_t bus = target_bus[k];
+          const auto bbit = static_cast<std::uint8_t>(1U << bus);
+          if (send_hip_fn(k, bus)) {
+            pending_hip_bus_masks_[k] = static_cast<std::uint8_t>(
+                pending_hip_bus_masks_[k] & static_cast<std::uint8_t>(~bbit));
+            unresolved_hip_bus_masks_[k] = static_cast<std::uint8_t>(
+                unresolved_hip_bus_masks_[k] & static_cast<std::uint8_t>(~bbit));
           } else {
+            unresolved_hip_bus_masks_[k] =
+                static_cast<std::uint8_t>(unresolved_hip_bus_masks_[k] | bbit);
             ++tx_fail_count_;
           }
         }
       }
     }
 
-    if (pending_hip_mask_ == 0U && passes_left_ > 0U) {
+    if (PendingHipMask() == 0U && passes_left_ > 0U) {
       --passes_left_;
       if (passes_left_ > 0U) {
-        pending_hip_mask_ = initial_hip_mask_;
+        pending_hip_bus_masks_ = initial_hip_bus_masks_;
       }
     }
 
     if (passes_left_ == 0U && wheel_retry_mask_ == 0U) {
       retry_ticks_left_ = 0U;
-      stop_incomplete_ = false;
+      stop_incomplete_ = HasUnresolved();
       return true;
     }
 
@@ -190,7 +260,7 @@ class DisableRetryTracker {
     if (retry_ticks_left_ == 0U) {
       stop_incomplete_ = true;
       passes_left_ = 0U;
-      pending_hip_mask_ = 0U;
+      pending_hip_bus_masks_.fill(0U);
       wheel_retry_mask_ = 0U;
     }
     return true;
@@ -199,17 +269,41 @@ class DisableRetryTracker {
   bool Active() const { return passes_left_ > 0U || wheel_retry_mask_ != 0U; }
   bool StopIncomplete() const { return stop_incomplete_; }
   std::uint32_t TxFailCount() const { return tx_fail_count_; }
-  std::uint8_t PendingHipMask() const { return pending_hip_mask_; }
+  std::uint8_t PendingHipMask() const {
+    std::uint8_t mask = 0U;
+    for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
+      if ((pending_hip_bus_masks_[k] & kAllCanBusesMask) != 0U) {
+        mask = static_cast<std::uint8_t>(mask | static_cast<std::uint8_t>(1U << k));
+      }
+    }
+    return mask;
+  }
   std::uint8_t InitialHipMask() const { return initial_hip_mask_; }
+  const std::array<std::uint8_t, kHipSchedulerMaxHips>& UnresolvedHipBusMasks() const {
+    return unresolved_hip_bus_masks_;
+  }
+  std::uint8_t UnresolvedWheelBusMask() const { return unresolved_wheel_bus_mask_; }
+  bool HasUnresolved() const {
+    if ((unresolved_wheel_bus_mask_ & kAllCanBusesMask) != 0U) {
+      return true;
+    }
+    for (std::uint8_t m : unresolved_hip_bus_masks_) {
+      if ((m & kAllCanBusesMask) != 0U) {
+        return true;
+      }
+    }
+    return false;
+  }
 
  private:
-  std::array<std::uint8_t, kHipSchedulerMaxHips> hip_buses_{
-      kUnknownBus, kUnknownBus, kUnknownBus, kUnknownBus};
+  std::array<std::uint8_t, kHipSchedulerMaxHips> initial_hip_bus_masks_{0U, 0U, 0U, 0U};
+  std::array<std::uint8_t, kHipSchedulerMaxHips> pending_hip_bus_masks_{0U, 0U, 0U, 0U};
+  std::array<std::uint8_t, kHipSchedulerMaxHips> unresolved_hip_bus_masks_{0U, 0U, 0U, 0U};
   std::uint8_t initial_hip_mask_ = 0U;
-  std::uint8_t pending_hip_mask_ = 0U;
   std::uint8_t passes_left_ = 0U;
   std::uint8_t wheel_bus_mask_ = 0U;
   std::uint8_t wheel_retry_mask_ = 0U;
+  std::uint8_t unresolved_wheel_bus_mask_ = 0U;
   std::uint8_t retry_ticks_left_ = 0U;
   bool stop_incomplete_ = false;
   std::uint32_t tx_fail_count_ = 0U;

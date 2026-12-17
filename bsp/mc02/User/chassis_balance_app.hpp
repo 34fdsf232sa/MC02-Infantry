@@ -39,6 +39,19 @@ enum class MitExecMode : std::uint8_t {
   kPureTorque = 1,  // 纯力矩：MCU 端 500 Hz 计算完整 PD 与速度包络后以 kp=0,kd=0,tau 下发
 };
 
+enum class EnableStepStatus : std::uint8_t {
+  kOk = 0,
+  kStopped = 1,
+  kTxFailed = 2,
+};
+
+enum class ActiveTxStatus : std::uint8_t {
+  kOk = 0,
+  kStopped = 1,
+  kHipTxFailed = 2,
+  kWheelTxFailed = 3,
+};
+
 using RemoteStateGetter = ds5_remote::RemoteState (*)(void* ctx, std::uint32_t now_ms);
 
 struct ImuSnapshot {
@@ -144,11 +157,14 @@ class ChassisBalanceApp {
   void RequestHipPing(bool broadcast_unknown_buses);
   std::uint8_t PickScheduledHipMask(std::uint8_t candidate_mask,
                                     std::array<std::size_t, control::kRlNumHips>& buses_out);
+  bool StopRequestedLocked() const;
+  bool IsBusyForConfigMutationLocked() const;
+  void MarkConfigModifiedLocked(bool clear_profile);
   void StartPacedDisable();
-  bool StepPacedEnable();
+  EnableStepStatus StepPacedEnable();
   std::uint8_t StepPacedHipPing(std::uint8_t candidate_hip_mask, bool broadcast_unknown_buses);
-  void SendZeroWheelCurrents(bool send_fallback_if_unseen = true);
-  void SendActiveControl(const control::RlChassisOutput& out);
+  bool SendZeroWheelCurrents(bool send_fallback_if_unseen = true);
+  ActiveTxStatus SendActiveControl(const control::RlChassisOutput& out);
   std::uint32_t CurrentCmdSeq(std::uint32_t now_ms) const;
   bool ApplySafeProfileLocked(int idx);
   const char* ActiveProfileName() const;
@@ -225,6 +241,10 @@ class ChassisBalanceApp {
   drivers::DisableRetryTracker disable_tracker_{};
   control::RlFault last_fault_ = control::RlFault::kNone;
   std::uint32_t latest_cmd_seq_ = 0U;
+  std::uint32_t active_run_gen_ = 0U;
+  std::uint32_t active_tx_fail_count_ = 0U;
+  std::uint32_t config_version_ = 0U;
+  std::atomic<std::uint32_t> active_prep_count_{0U};
 
   std::uint32_t warmup_ticks_remaining_ = 0;
   std::uint32_t idle_ping_div_ = 0;
@@ -262,11 +282,13 @@ class ChassisBalanceApp {
   std::uint8_t pending_hip_zero_seq_ = 0;
   std::uint32_t pending_hip_zero_deadline_ms_ = 0;
   std::uint32_t pending_hip_zero_gen_ = 0;
+  std::uint32_t pending_hip_zero_cfg_ver_ = 0;
 
   std::atomic<bool> pending_timed_run_{false};
   std::uint8_t pending_timed_run_seq_ = 0U;
   std::uint32_t pending_timed_run_deadline_ms_ = 0U;
   std::uint32_t pending_timed_run_gen_ = 0U;
+  std::uint32_t pending_timed_run_cfg_ver_ = 0U;
   int pending_timed_run_dur_ms_ = 0;
   control::RlChassisCommand pending_timed_run_cmd_{};
 };

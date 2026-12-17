@@ -204,6 +204,8 @@ const char* RlFaultName(RlFault fault) {
       return "INFER_FAILED";
     case RlFault::kStandupTimeout:
       return "STANDUP_TIMEOUT";
+    case RlFault::kCanTxFailed:
+      return "CanTxFailed";
   }
   return "UNKNOWN";
 }
@@ -242,6 +244,24 @@ void RlChassisController::Reset() {
   lqr_out_ = LqrStandupOutput{};
   in_blend_ = false;
   blend_elapsed_ = 0.0f;
+}
+
+void RlChassisController::ForceFault(RlFault fault) {
+  const bool headless = (params_.model_kind == RlModelKind::kChassisOnly) ||
+                        IsHeadlessMode(params_.standup_mode);
+  mode_ = RlMode::kFault;
+  fault_ = fault;
+  history_initialized_ = false;
+  decimation_counter_ = 0U;
+  soft_start_counter_ = 0U;
+  standup_ticks_ = 0U;
+  last_action_.fill(0.0f);
+  obs_history_.fill(0.0f);
+  in_blend_ = false;
+  blend_elapsed_ = 0.0f;
+  lqr_.Reset();
+  walk_history_.Reset(headless);
+  lqr_out_ = LqrStandupOutput{};
 }
 
 void RlChassisController::SetParams(const RlChassisParams& params) {

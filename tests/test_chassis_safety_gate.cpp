@@ -141,4 +141,151 @@ TEST(ChassisSafetyGateTest, DisableRetryTrackerPreservesPartialKnownMapAndHandle
   EXPECT_FALSE(tracker.StopIncomplete());
 }
 
+TEST(ChassisSafetyGateTest, DisableRetryTrackerPreservesUnresolvedRoutesOnMissingFeedback) {
+  constexpr std::uint8_t kUnk = drivers::DisableRetryTracker::kUnknownBus;
+  drivers::HipCanScheduler sched;
+  drivers::DisableRetryTracker tracker;
+
+  auto always_fail_hip = [](std::size_t, std::size_t) { return false; };
+  auto always_fail_wheel = [](std::size_t) { return false; };
+
+  tracker.BeginStop({1U, kUnk, kUnk, kUnk}, 0x04U, always_fail_hip, always_fail_wheel, 3U);
+  while (tracker.StepTick(sched, always_fail_hip, always_fail_wheel)) {
+  }
+  EXPECT_FALSE(tracker.Active());
+  EXPECT_TRUE(tracker.StopIncomplete());
+  EXPECT_TRUE(tracker.HasUnresolved());
+  EXPECT_EQ(tracker.UnresolvedHipBusMasks()[0], 0x02U);
+  EXPECT_EQ(tracker.UnresolvedWheelBusMask(), 0x04U);
+
+  // 二次 stop 时反馈丢失（传入空路由）：绝不可丢失 unresolved 目的地，仍必须重发 (0, bus1) 与 wheel bus2
+  sched.Reset();
+  std::vector<std::pair<std::size_t, std::size_t>> attempted_hips;
+  std::vector<std::size_t> attempted_wheels;
+  auto fail_and_log_hip = [&](std::size_t k, std::size_t bus) {
+    attempted_hips.emplace_back(k, bus);
+    return false;
+  };
+  auto fail_and_log_wheel = [&](std::size_t bus) {
+    attempted_wheels.push_back(bus);
+    return false;
+  };
+  tracker.BeginStop({kUnk, kUnk, kUnk, kUnk}, 0x00U, fail_and_log_hip, fail_and_log_wheel, 3U);
+  EXPECT_TRUE(tracker.StopIncomplete());
+  while (tracker.StepTick(sched, fail_and_log_hip, fail_and_log_wheel)) {
+  }
+  EXPECT_TRUE(tracker.StopIncomplete());
+  ASSERT_FALSE(attempted_hips.empty());
+  for (const auto& kv : attempted_hips) {
+    EXPECT_EQ(kv.first, 0U);
+    EXPECT_EQ(kv.second, 1U);
+  }
+  ASSERT_FALSE(attempted_wheels.empty());
+  for (std::size_t b : attempted_wheels) {
+    EXPECT_EQ(b, 2U);
+  }
+
+  // 第三次 stop 反馈仍空，一旦 exact unresolved 总线发送成功才允许清 stop_incomplete
+  sched.Reset();
+  std::vector<std::pair<std::size_t, std::size_t>> ok_hips;
+  std::vector<std::size_t> ok_wheels;
+  auto ok_hip = [&](std::size_t k, std::size_t bus) {
+    ok_hips.emplace_back(k, bus);
+    return true;
+  };
+  auto ok_wheel = [&](std::size_t bus) {
+    ok_wheels.push_back(bus);
+    return true;
+  };
+  tracker.BeginStop({kUnk, kUnk, kUnk, kUnk}, 0x00U, ok_hip, ok_wheel, 6U);
+  while (tracker.StepTick(sched, ok_hip, ok_wheel)) {
+  }
+  EXPECT_FALSE(tracker.Active());
+  EXPECT_FALSE(tracker.StopIncomplete());
+  EXPECT_FALSE(tracker.HasUnresolved());
+  ASSERT_EQ(ok_hips.size(), 2U);
+  for (const auto& kv : ok_hips) {
+    EXPECT_EQ(kv.first, 0U);
+    EXPECT_EQ(kv.second, 1U);
+  }
+  ASSERT_EQ(ok_wheels.size(), 2U);
+  for (std::size_t b : ok_wheels) {
+    EXPECT_EQ(b, 2U);
+  }
+}
+
+TEST(ChassisSafetyGateTest, DisableRetryTrackerPreservesRoutesMidRetryAndChangedFeedback) {
+  constexpr std::uint8_t kUnk = drivers::DisableRetryTracker::kUnknownBus;
+  drivers::HipCanScheduler sched;
+  drivers::DisableRetryTracker tracker;
+
+  // (a) 重试中途收到空路由 BeginStop：未完成总线必须保留并最终清零
+  int fail_n = 0;
+  auto fail_once_hip = [&](std::size_t, std::size_t) {
+    ++fail_n;
+    return fail_n > 2;
+  };
+  auto always_ok_wheel = [](std::size_t) { return true; };
+  std::vector<std::pair<std::size_t, std::size_t>> mid_hips;
+  auto record_hip = [&](std::size_t k, std::size_t bus) {
+    mid_hips.emplace_back(k, bus);
+    return true;
+  };
+
+  tracker.BeginStop({0U, kUnk, kUnk, kUnk}, 0x01U, fail_once_hip, always_ok_wheel, 6U);
+  EXPECT_TRUE(tracker.Active());
+  EXPECT_EQ(tracker.UnresolvedHipBusMasks()[0], 0x01U);
+  tracker.BeginStop({kUnk, kUnk, kUnk, kUnk}, 0x00U, record_hip, always_ok_wheel, 6U);
+  while (tracker.StepTick(sched, record_hip, always_ok_wheel)) {
+  }
+  EXPECT_FALSE(tracker.StopIncomplete());
+  ASSERT_EQ(mid_hips.size(), 2U);
+  for (const auto& kv : mid_hips) {
+    EXPECT_EQ(kv.first, 0U);
+    EXPECT_EQ(kv.second, 0U);
+  }
+
+  // (b) bus0 失败耗尽后，反馈跳变至 bus1：必须同时覆盖 bus0 与 bus1，且仅当两端均成功才清除
+  sched.Reset();
+  auto always_fail_hip = [](std::size_t, std::size_t) { return false; };
+  auto always_fail_wheel = [](std::size_t) { return false; };
+  tracker.BeginStop({0U, kUnk, kUnk, kUnk}, 0x01U, always_fail_hip, always_fail_wheel, 3U);
+  while (tracker.StepTick(sched, always_fail_hip, always_fail_wheel)) {
+  }
+  EXPECT_TRUE(tracker.StopIncomplete());
+
+  sched.Reset();
+  std::uint8_t seen_hip_buses = 0U;
+  std::uint8_t seen_wheel_buses = 0U;
+  auto only_bus1_ok_hip = [&](std::size_t k, std::size_t bus) {
+    if (k == 0U && bus < 3U) {
+      seen_hip_buses = static_cast<std::uint8_t>(seen_hip_buses | (1U << bus));
+    }
+    return bus == 1U;
+  };
+  auto only_bus1_ok_wheel = [&](std::size_t bus) {
+    if (bus < 3U) {
+      seen_wheel_buses = static_cast<std::uint8_t>(seen_wheel_buses | (1U << bus));
+    }
+    return bus == 1U;
+  };
+  tracker.BeginStop({1U, kUnk, kUnk, kUnk}, 0x02U, only_bus1_ok_hip, only_bus1_ok_wheel, 3U);
+  while (tracker.StepTick(sched, only_bus1_ok_hip, only_bus1_ok_wheel)) {
+  }
+  EXPECT_EQ(seen_hip_buses, 0x03U);
+  EXPECT_EQ(seen_wheel_buses, 0x03U);
+  EXPECT_TRUE(tracker.StopIncomplete());
+  EXPECT_EQ(tracker.UnresolvedHipBusMasks()[0], 0x01U);
+  EXPECT_EQ(tracker.UnresolvedWheelBusMask(), 0x01U);
+
+  sched.Reset();
+  auto all_ok_hip = [](std::size_t, std::size_t) { return true; };
+  auto all_ok_wheel = [](std::size_t) { return true; };
+  tracker.BeginStop({1U, kUnk, kUnk, kUnk}, 0x02U, all_ok_hip, all_ok_wheel, 6U);
+  while (tracker.StepTick(sched, all_ok_hip, all_ok_wheel)) {
+  }
+  EXPECT_FALSE(tracker.StopIncomplete());
+  EXPECT_FALSE(tracker.HasUnresolved());
+}
+
 }  // namespace

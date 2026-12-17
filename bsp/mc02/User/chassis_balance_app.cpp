@@ -76,6 +76,28 @@ bool SendStdFrame(LibXR::CAN* can, std::uint32_t id, const drivers::CanPayload& 
   return can->AddMessage(pack) == LibXR::ErrorCode::OK;
 }
 
+class PrepScope {
+ public:
+  explicit PrepScope(std::atomic<std::uint32_t>& counter) : counter_(&counter) {}
+  void AcquireLocked() {
+    if (!acquired_) {
+      counter_->fetch_add(1U, std::memory_order_seq_cst);
+      acquired_ = true;
+    }
+  }
+  ~PrepScope() {
+    if (acquired_) {
+      counter_->fetch_sub(1U, std::memory_order_seq_cst);
+    }
+  }
+  PrepScope(const PrepScope&) = delete;
+  PrepScope& operator=(const PrepScope&) = delete;
+
+ private:
+  std::atomic<std::uint32_t>* counter_;
+  bool acquired_ = false;
+};
+
 struct SafeProfileDef {
   const char* name;
   control::StandupMode standup_mode;
@@ -169,7 +191,31 @@ bool ChassisBalanceApp::ApplySafeProfileLocked(int idx) {
   mit_exec_mode_ = MitExecMode::kPureTorque;
   active_profile_idx_ = idx;
   default_run_s_ = prof.default_s;
+  ++config_version_;
   return true;
+}
+
+bool ChassisBalanceApp::StopRequestedLocked() const {
+  return !armed_.load(std::memory_order_seq_cst) ||
+         disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+         !stop_gen_.Matches(active_run_gen_);
+}
+
+bool ChassisBalanceApp::IsBusyForConfigMutationLocked() const {
+  return armed_.load(std::memory_order_seq_cst) || bench_override_active_ ||
+         pending_timed_run_.load(std::memory_order_seq_cst) ||
+         pending_hip_zero_capture_.load(std::memory_order_seq_cst) ||
+         (active_prep_count_.load(std::memory_order_seq_cst) > 0U) ||
+         disable_tracker_.Active() || disable_tracker_.StopIncomplete() ||
+         disarm_cleanup_req_.load(std::memory_order_seq_cst);
+}
+
+void ChassisBalanceApp::MarkConfigModifiedLocked(bool clear_profile) {
+  ++config_version_;
+  if (clear_profile) {
+    active_profile_idx_ = -1;
+    default_run_s_ = 6;
+  }
 }
 
 const char* ChassisBalanceApp::ActiveProfileName() const {
@@ -624,37 +670,72 @@ std::uint8_t ChassisBalanceApp::PickScheduledHipMask(
   return hip_tx_scheduler_.PickForTick(bus_masks);
 }
 
-bool ChassisBalanceApp::StepPacedEnable() {
-  if (!armed_.load(std::memory_order_acquire) ||
-      disarm_cleanup_req_.load(std::memory_order_acquire)) {
+EnableStepStatus ChassisBalanceApp::StepPacedEnable() {
+  if (StopRequestedLocked()) {
     enable_hip_mask_ = 0U;
-    return false;
+    return EnableStepStatus::kStopped;
   }
   if ((enable_hip_mask_ & 0x0FU) == 0U) {
-    return false;
+    return EnableStepStatus::kOk;
   }
-  std::array<std::size_t, control::kRlNumHips> target_bus{};
-  const std::uint8_t picked = PickScheduledHipMask(enable_hip_mask_, target_bus);
-  if (picked == 0U) {
-    enable_hip_mask_ = 0U;
-    return false;
-  }
+
+  std::array<std::size_t, control::kRlNumHips> target_bus{
+      kCanBusCount, kCanBusCount, kCanBusCount, kCanBusCount};
+  std::array<std::uint8_t, control::kRlNumHips> bus_masks{};
   for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
-    if ((picked & static_cast<std::uint8_t>(1U << k)) != 0U) {
-      if (target_bus[k] < kCanBusCount &&
-          SendStdFrame(can_[target_bus[k]], hip_ids_[k], drivers::kEnableFrame)) {
-        enabled_hip_mask_ =
-            static_cast<std::uint8_t>(enabled_hip_mask_ | static_cast<std::uint8_t>(1U << k));
-        enabled_hip_buses_[k] = static_cast<std::uint8_t>(target_bus[k]);
+    if ((enable_hip_mask_ & static_cast<std::uint8_t>(1U << k)) == 0U) {
+      continue;
+    }
+    drivers::MitFeedback fb{};
+    std::uint32_t ms = 0, cnt = 0;
+    std::uint8_t b = 0;
+    std::size_t exact_bus = kCanBusCount;
+    if (ReadHipSnapshot(k, fb, ms, b, cnt) && b < kCanBusCount) {
+      exact_bus = b;
+    } else if (hip_slots_[k].bus_known.load(std::memory_order_acquire)) {
+      const std::uint8_t kb = hip_slots_[k].known_bus.load(std::memory_order_relaxed);
+      if (kb < kCanBusCount) {
+        exact_bus = kb;
       }
     }
+    if (exact_bus >= kCanBusCount || can_[exact_bus] == nullptr) {
+      ++active_tx_fail_count_;
+      return EnableStepStatus::kTxFailed;
+    }
+    target_bus[k] = exact_bus;
+    bus_masks[k] = static_cast<std::uint8_t>(1U << exact_bus);
   }
-  enable_hip_mask_ =
-      static_cast<std::uint8_t>(enable_hip_mask_ & static_cast<std::uint8_t>(~picked));
-  return true;
+
+  const std::uint8_t picked = hip_tx_scheduler_.PickForTick(bus_masks);
+  if (picked == 0U) {
+    ++active_tx_fail_count_;
+    return EnableStepStatus::kTxFailed;
+  }
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    if ((picked & static_cast<std::uint8_t>(1U << k)) == 0U) {
+      continue;
+    }
+    if (StopRequestedLocked()) {
+      return EnableStepStatus::kStopped;
+    }
+    if (target_bus[k] >= kCanBusCount || can_[target_bus[k]] == nullptr ||
+        !SendStdFrame(can_[target_bus[k]], hip_ids_[k], drivers::kEnableFrame)) {
+      ++active_tx_fail_count_;
+      return EnableStepStatus::kTxFailed;
+    }
+    enabled_hip_mask_ =
+        static_cast<std::uint8_t>(enabled_hip_mask_ | static_cast<std::uint8_t>(1U << k));
+    enabled_hip_buses_[k] = static_cast<std::uint8_t>(target_bus[k]);
+    enable_hip_mask_ =
+        static_cast<std::uint8_t>(enable_hip_mask_ & static_cast<std::uint8_t>(~static_cast<std::uint8_t>(1U << k)));
+  }
+  return EnableStepStatus::kOk;
 }
 
-void ChassisBalanceApp::SendZeroWheelCurrents(bool send_fallback_if_unseen) {
+bool ChassisBalanceApp::SendZeroWheelCurrents(bool send_fallback_if_unseen) {
+  if (!send_fallback_if_unseen && StopRequestedLocked()) {
+    return false;
+  }
   const drivers::CanPayload zero_dji = drivers::EncodeDjiCurrentFrame({0, 0, 0, 0});
   std::array<bool, kCanBusCount> sent{false, false, false};
   bool any = false;
@@ -662,15 +743,36 @@ void ChassisBalanceApp::SendZeroWheelCurrents(bool send_fallback_if_unseen) {
     drivers::DjiFeedback fb{};
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t b = 0;
-    if (ReadWheelSnapshot(w, fb, ms, b, cnt) && b < kCanBusCount && !sent[b]) {
-      SendStdFrame(can_[b], drivers::kDjiGroup1TxId, zero_dji);
-      sent[b] = true;
+    if (ReadWheelSnapshot(w, fb, ms, b, cnt) && b < kCanBusCount && can_[b] != nullptr) {
       any = true;
+      if (!sent[b]) {
+        if (!send_fallback_if_unseen && StopRequestedLocked()) {
+          return false;
+        }
+        if (!SendStdFrame(can_[b], drivers::kDjiGroup1TxId, zero_dji)) {
+          if (!send_fallback_if_unseen) {
+            ++active_tx_fail_count_;
+          }
+          return false;
+        }
+        sent[b] = true;
+      }
     }
   }
-  if (!any && send_fallback_if_unseen) {
-    SendStdFrame(can_[DefaultWheelBus()], drivers::kDjiGroup1TxId, zero_dji);
+  if (!any) {
+    if (send_fallback_if_unseen) {
+      const std::size_t fb_bus = DefaultWheelBus();
+      if (fb_bus < kCanBusCount && can_[fb_bus] != nullptr) {
+        return SendStdFrame(can_[fb_bus], drivers::kDjiGroup1TxId, zero_dji);
+      }
+      return false;
+    }
+    if (motors_hw_enabled_) {
+      ++active_tx_fail_count_;
+    }
+    return false;
   }
+  return true;
 }
 
 void ChassisBalanceApp::StartPacedDisable() {
@@ -680,24 +782,27 @@ void ChassisBalanceApp::StartPacedDisable() {
   pending_ping_mask_ = 0U;
   pending_ping_broadcast_ = false;
 
-  std::array<std::uint8_t, drivers::kHipSchedulerMaxHips> exact_hip_buses{
-      drivers::DisableRetryTracker::kUnknownBus, drivers::DisableRetryTracker::kUnknownBus,
-      drivers::DisableRetryTracker::kUnknownBus, drivers::DisableRetryTracker::kUnknownBus};
+  std::array<std::uint8_t, drivers::kHipSchedulerMaxHips> exact_hip_bus_masks{0U, 0U, 0U, 0U};
 
   for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
     drivers::MitFeedback fb{};
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t b = 0;
     if (ReadHipSnapshot(k, fb, ms, b, cnt) && b < kCanBusCount) {
-      exact_hip_buses[k] = b;
-    } else if (hip_slots_[k].bus_known.load(std::memory_order_acquire)) {
+      exact_hip_bus_masks[k] = static_cast<std::uint8_t>(
+          exact_hip_bus_masks[k] | static_cast<std::uint8_t>(1U << b));
+    }
+    if (hip_slots_[k].bus_known.load(std::memory_order_acquire)) {
       const std::uint8_t kb = hip_slots_[k].known_bus.load(std::memory_order_relaxed);
       if (kb < kCanBusCount) {
-        exact_hip_buses[k] = kb;
+        exact_hip_bus_masks[k] = static_cast<std::uint8_t>(
+            exact_hip_bus_masks[k] | static_cast<std::uint8_t>(1U << kb));
       }
-    } else if ((enabled_hip_mask_ & static_cast<std::uint8_t>(1U << k)) != 0U &&
-               enabled_hip_buses_[k] < kCanBusCount) {
-      exact_hip_buses[k] = enabled_hip_buses_[k];
+    }
+    if ((enabled_hip_mask_ & static_cast<std::uint8_t>(1U << k)) != 0U &&
+        enabled_hip_buses_[k] < kCanBusCount) {
+      exact_hip_bus_masks[k] = static_cast<std::uint8_t>(
+          exact_hip_bus_masks[k] | static_cast<std::uint8_t>(1U << enabled_hip_buses_[k]));
     }
   }
 
@@ -719,23 +824,56 @@ void ChassisBalanceApp::StartPacedDisable() {
     return bus < kCanBusCount && SendStdFrame(can_[bus], drivers::kDjiGroup1TxId, zero_dji);
   };
 
-  disable_tracker_.BeginStop(exact_hip_buses, wheel_bus_mask, send_hip, send_wheel);
+  disable_tracker_.BeginStopMasks(exact_hip_bus_masks, wheel_bus_mask, send_hip, send_wheel);
   enabled_hip_mask_ = 0U;
   enabled_hip_buses_.fill(drivers::DisableRetryTracker::kUnknownBus);
   active_wheel_bus_mask_ = 0U;
 }
 
-void ChassisBalanceApp::SendActiveControl(const control::RlChassisOutput& out) {
-  if (!armed_.load(std::memory_order_acquire) ||
-      disarm_cleanup_req_.load(std::memory_order_acquire)) {
-    return;
+ActiveTxStatus ChassisBalanceApp::SendActiveControl(const control::RlChassisOutput& out) {
+  if (StopRequestedLocked()) {
+    return ActiveTxStatus::kStopped;
   }
-  // 1) 4 路小米铁蛋关节电机 MIT 标准帧（按物理总线节拍互斥调度，单总线 125 Hz/路，双总线 250 Hz/路）
-  std::array<std::size_t, control::kRlNumHips> hip_buses{};
-  const std::uint8_t picked_hips = PickScheduledHipMask(0x0FU, hip_buses);
+  // 1) 4 路小米铁蛋关节电机 MIT 标准帧（仅按精确已知总线调度发送）
+  std::array<std::size_t, control::kRlNumHips> hip_buses{
+      kCanBusCount, kCanBusCount, kCanBusCount, kCanBusCount};
+  std::array<std::uint8_t, control::kRlNumHips> hip_bus_masks{};
+  for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
+    drivers::MitFeedback fb{};
+    std::uint32_t ms = 0, cnt = 0;
+    std::uint8_t b = 0;
+    std::size_t exact_bus = kCanBusCount;
+    if (ReadHipSnapshot(k, fb, ms, b, cnt) && b < kCanBusCount) {
+      exact_bus = b;
+    } else if (hip_slots_[k].bus_known.load(std::memory_order_acquire)) {
+      const std::uint8_t kb = hip_slots_[k].known_bus.load(std::memory_order_relaxed);
+      if (kb < kCanBusCount) {
+        exact_bus = kb;
+      }
+    } else if ((enabled_hip_mask_ & static_cast<std::uint8_t>(1U << k)) != 0U &&
+               enabled_hip_buses_[k] < kCanBusCount) {
+      exact_bus = enabled_hip_buses_[k];
+    }
+    if (exact_bus >= kCanBusCount || can_[exact_bus] == nullptr) {
+      ++active_tx_fail_count_;
+      return ActiveTxStatus::kHipTxFailed;
+    }
+    hip_buses[k] = exact_bus;
+    hip_bus_masks[k] = static_cast<std::uint8_t>(1U << exact_bus);
+  }
+
+  const std::uint8_t picked_hips = hip_tx_scheduler_.PickForTick(hip_bus_masks);
+  if (picked_hips == 0U) {
+    ++active_tx_fail_count_;
+    return ActiveTxStatus::kHipTxFailed;
+  }
+
   for (std::size_t k = 0; k < control::kRlNumHips; ++k) {
     if ((picked_hips & static_cast<std::uint8_t>(1U << k)) == 0U) {
       continue;
+    }
+    if (StopRequestedLocked()) {
+      return ActiveTxStatus::kStopped;
     }
     drivers::MitCommand cmd{};
     const float sgn = hip_signs_[k] >= 0.0f ? 1.0f : -1.0f;
@@ -755,38 +893,51 @@ void ChassisBalanceApp::SendActiveControl(const control::RlChassisOutput& out) {
       cmd.torque = sgn * out.tau_hip[k];
     }
     const drivers::CanPayload payload = drivers::EncodeCommand(cmd, hip_range_);
-    SendStdFrame(can_[hip_buses[k]], hip_ids_[k], payload);
+    if (!SendStdFrame(can_[hip_buses[k]], hip_ids_[k], payload)) {
+      ++active_tx_fail_count_;
+      return ActiveTxStatus::kHipTxFailed;
+    }
   }
 
-  // 2) 2 路 DJI M3508 驱动轮 0x200 标准帧（兼容同总线或跨总线）
+  // 2) 2 路 DJI M3508 驱动轮 0x200 标准帧（仅按精确已知总线发送）
   std::array<std::array<std::int16_t, 4>, kCanBusCount> bus_currents{};
   std::array<bool, kCanBusCount> bus_used{false, false, false};
-  const std::size_t fallback_wheel_bus = DefaultWheelBus();
 
   for (std::size_t w = 0; w < control::kRlNumWheels; ++w) {
     const std::uint8_t esc_id = wheel_esc_ids_[w];
-    if (esc_id < 1U || esc_id > 4U) continue;
+    if (esc_id < 1U || esc_id > 4U) {
+      ++active_tx_fail_count_;
+      return ActiveTxStatus::kWheelTxFailed;
+    }
     const float sgn = wheel_signs_[w] >= 0.0f ? 1.0f : -1.0f;
     const std::int16_t cur = drivers::WheelTorqueToC620Current(sgn * out.tau_wheel[w]);
 
     drivers::DjiFeedback fb{};
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t b = 0;
-    const std::size_t bus =
-        (ReadWheelSnapshot(w, fb, ms, b, cnt) && b < kCanBusCount) ? b : fallback_wheel_bus;
-    bus_currents[bus][esc_id - 1U] = cur;
-    bus_used[bus] = true;
+    if (!ReadWheelSnapshot(w, fb, ms, b, cnt) || b >= kCanBusCount || can_[b] == nullptr) {
+      ++active_tx_fail_count_;
+      return ActiveTxStatus::kWheelTxFailed;
+    }
+    bus_currents[b][esc_id - 1U] = cur;
+    bus_used[b] = true;
   }
 
   for (std::size_t b = 0; b < kCanBusCount; ++b) {
     if (bus_used[b]) {
-      if (SendStdFrame(can_[b], drivers::kDjiGroup1TxId,
-                       drivers::EncodeDjiCurrentFrame(bus_currents[b]))) {
-        active_wheel_bus_mask_ =
-            static_cast<std::uint8_t>(active_wheel_bus_mask_ | static_cast<std::uint8_t>(1U << b));
+      if (StopRequestedLocked()) {
+        return ActiveTxStatus::kStopped;
       }
+      if (!SendStdFrame(can_[b], drivers::kDjiGroup1TxId,
+                        drivers::EncodeDjiCurrentFrame(bus_currents[b]))) {
+        ++active_tx_fail_count_;
+        return ActiveTxStatus::kWheelTxFailed;
+      }
+      active_wheel_bus_mask_ =
+          static_cast<std::uint8_t>(active_wheel_bus_mask_ | static_cast<std::uint8_t>(1U << b));
     }
   }
+  return ActiveTxStatus::kOk;
 }
 
 void ChassisBalanceApp::TaskEntry(void* arg) {
@@ -915,14 +1066,21 @@ void ChassisBalanceApp::TaskLoop() {
         last_ping_req_seq_ = pseq;
         pending_ping_mask_ = 0x0FU;
       }
-      if (disarm_cleanup_req_.exchange(false, std::memory_order_acq_rel)) {
+      if (disarm_cleanup_req_.exchange(false, std::memory_order_seq_cst)) {
+        const std::uint32_t cleanup_gen = stop_gen_.Capture();
+        armed_.store(false, std::memory_order_seq_cst);
+        pending_hip_zero_capture_.store(false, std::memory_order_seq_cst);
+        pending_timed_run_.store(false, std::memory_order_seq_cst);
         bench_override_active_ = false;
         deadman_gate_.Latch(CurrentCmdSeq(now_ms), true);
         controller_.Reset();
         StartPacedDisable();
+        if (!stop_gen_.Matches(cleanup_gen)) {
+          disarm_cleanup_req_.store(true, std::memory_order_seq_cst);
+        }
       }
 
-      bool is_armed = armed_.load(std::memory_order_acquire);
+      bool is_armed = !StopRequestedLocked();
       if (is_armed) {
         if (bench_override_active_) {
           if (static_cast<std::int32_t>(bench_end_ms_ - now_ms) > 0) {
@@ -930,7 +1088,7 @@ void ChassisBalanceApp::TaskLoop() {
             user_cmd.enabled = true;
           } else {
             bench_override_active_ = false;
-            armed_.store(false, std::memory_order_release);
+            armed_.store(false, std::memory_order_seq_cst);
             is_armed = false;
             user_cmd.enabled = false;
           }
@@ -1022,8 +1180,30 @@ void ChassisBalanceApp::TaskLoop() {
         enable_hip_mask_ = 0U;
         ctrl_out = controller_.Step(state, user_cmd, nullptr, nullptr);
       } else {
-        // 使能前与 32 ms 预热全程共用 ValidateState，且校验无未确认停机
-        const auto pre_fault = controller_.ValidateState(state, true);
+        // 未使能 / 32ms 预热 / SoftStart-Blend 全程执行 start_min_up_z，进入 Active 后执行 run_min_up_z
+        const bool strict_tilt =
+            (!motors_hw_enabled_) || (warmup_ticks_remaining_ > 0U) ||
+            (controller_.Mode() != control::RlMode::kActive);
+        const auto pre_fault = controller_.ValidateState(state, strict_tilt);
+        const auto abort_tx_fault = [&](bool count_fail) {
+          if (count_fail) {
+            ++active_tx_fail_count_;
+          }
+          last_fault_ = control::RlFault::kCanTxFailed;
+          controller_.ForceFault(control::RlFault::kCanTxFailed);
+          deadman_gate_.Latch(latest_cmd_seq_, true);
+          StartPacedDisable();
+          warmup_ticks_remaining_ = 0U;
+          enable_hip_mask_ = 0U;
+          ctrl_out = control::RlChassisOutput{};
+          ctrl_out.mode = control::RlMode::kFault;
+          ctrl_out.fault = control::RlFault::kCanTxFailed;
+          if (bench_override_active_) {
+            bench_override_active_ = false;
+            armed_.store(false, std::memory_order_seq_cst);
+          }
+        };
+
         if (disable_tracker_.StopIncomplete() || pre_fault != control::RlFault::kNone) {
           if (pre_fault != control::RlFault::kNone) {
             last_fault_ = pre_fault;
@@ -1039,7 +1219,7 @@ void ChassisBalanceApp::TaskLoop() {
           ctrl_out.fault = (pre_fault != control::RlFault::kNone) ? pre_fault : last_fault_;
           if (bench_override_active_) {
             bench_override_active_ = false;
-            armed_.store(false, std::memory_order_release);
+            armed_.store(false, std::memory_order_seq_cst);
           }
         } else {
           if (!motors_hw_enabled_) {
@@ -1052,14 +1232,40 @@ void ChassisBalanceApp::TaskLoop() {
 
           if (warmup_ticks_remaining_ > 0U) {
             --warmup_ticks_remaining_;
-            SendZeroWheelCurrents(false);
-            if (enable_hip_mask_ != 0U) {
-              StepPacedEnable();
+            if (!SendZeroWheelCurrents(false)) {
+              if (StopRequestedLocked()) {
+                StartPacedDisable();
+                ctrl_out = control::RlChassisOutput{};
+              } else {
+                abort_tx_fault(false);
+              }
             } else {
-              StepPacedHipPing(0x0FU, false);
+              bool tx_fault = false;
+              bool tx_stopped = false;
+              if (enable_hip_mask_ != 0U) {
+                const EnableStepStatus est = StepPacedEnable();
+                if (est == EnableStepStatus::kStopped) {
+                  tx_stopped = true;
+                } else if (est == EnableStepStatus::kTxFailed) {
+                  tx_fault = true;
+                }
+              } else if (StopRequestedLocked()) {
+                tx_stopped = true;
+              } else {
+                StepPacedHipPing(0x0FU, false);
+              }
+              if (tx_stopped) {
+                StartPacedDisable();
+                ctrl_out = control::RlChassisOutput{};
+              } else if (tx_fault) {
+                abort_tx_fault(false);
+              } else {
+                control::RlChassisCommand hold_dis{};
+                ctrl_out = controller_.Step(state, hold_dis, nullptr, nullptr);
+              }
             }
-            control::RlChassisCommand hold_dis{};
-            ctrl_out = controller_.Step(state, hold_dis, nullptr, nullptr);
+          } else if ((enabled_hip_mask_ & 0x0FU) != 0x0FU || enable_hip_mask_ != 0U) {
+            abort_tx_fault(true);
           } else {
             RlPolicyRunner::CallbackBinding binding{&policy_runner_,
                                                     controller_.Params().model_kind};
@@ -1074,10 +1280,16 @@ void ChassisBalanceApp::TaskLoop() {
               StartPacedDisable();
               if (bench_override_active_ && ctrl_out.mode == control::RlMode::kFault) {
                 bench_override_active_ = false;
-                armed_.store(false, std::memory_order_release);
+                armed_.store(false, std::memory_order_seq_cst);
               }
             } else {
-              SendActiveControl(ctrl_out);
+              const ActiveTxStatus tx_st = SendActiveControl(ctrl_out);
+              if (tx_st == ActiveTxStatus::kStopped) {
+                StartPacedDisable();
+                ctrl_out = control::RlChassisOutput{};
+              } else if (tx_st != ActiveTxStatus::kOk) {
+                abort_tx_fault(false);
+              }
             }
           }
         }
@@ -1119,18 +1331,23 @@ TelemetrySnapshot ChassisBalanceApp::CopyTelemetry() const {
 }
 
 void ChassisBalanceApp::DisarmAndStop() {
-  stop_gen_.Invalidate();
-  armed_.store(false, std::memory_order_release);
-  pending_hip_zero_capture_.store(false, std::memory_order_release);
-  pending_timed_run_.store(false, std::memory_order_release);
-  disarm_cleanup_req_.store(true, std::memory_order_release);
+  const std::uint32_t my_stop_gen = stop_gen_.Invalidate();
+  armed_.store(false, std::memory_order_seq_cst);
+  pending_hip_zero_capture_.store(false, std::memory_order_seq_cst);
+  pending_timed_run_.store(false, std::memory_order_seq_cst);
+  disarm_cleanup_req_.store(true, std::memory_order_seq_cst);
   if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(30)) == pdTRUE) {
     const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
+    armed_.store(false, std::memory_order_seq_cst);
+    pending_hip_zero_capture_.store(false, std::memory_order_seq_cst);
+    pending_timed_run_.store(false, std::memory_order_seq_cst);
     bench_override_active_ = false;
     deadman_gate_.Latch(CurrentCmdSeq(now_ms), true);
     controller_.Reset();
     StartPacedDisable();
-    disarm_cleanup_req_.store(false, std::memory_order_release);
+    if (stop_gen_.Matches(my_stop_gen)) {
+      disarm_cleanup_req_.store(false, std::memory_order_seq_cst);
+    }
     xSemaphoreGive(ctrl_mutex_);
   }
 }
@@ -1278,9 +1495,9 @@ bool ChassisBalanceApp::PollAsyncAck(
     return true;
   }
 
-  if (pending_hip_zero_capture_.load(std::memory_order_acquire) &&
+  if (pending_hip_zero_capture_.load(std::memory_order_seq_cst) &&
       static_cast<std::int32_t>(now_ms - pending_hip_zero_deadline_ms_) >= 0) {
-    if (!pending_hip_zero_capture_.exchange(false, std::memory_order_acq_rel)) {
+    if (!pending_hip_zero_capture_.exchange(false, std::memory_order_seq_cst)) {
       return false;
     }
     if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) != pdTRUE) {
@@ -1288,9 +1505,8 @@ bool ChassisBalanceApp::PollAsyncAck(
                                                 DS5_ACK_ERR_UNSUPPORTED);
       return true;
     }
-    if (!stop_gen_.Matches(pending_hip_zero_gen_) ||
-        disarm_cleanup_req_.load(std::memory_order_acquire) ||
-        armed_.load(std::memory_order_acquire) || disable_tracker_.StopIncomplete()) {
+    if (IsBusyForConfigMutationLocked() || !stop_gen_.Matches(pending_hip_zero_gen_) ||
+        config_version_ != pending_hip_zero_cfg_ver_) {
       xSemaphoreGive(ctrl_mutex_);
       ack_out = ds5_remote::Receiver::EncodeAck(pending_hip_zero_seq_, DS5_ACT_ZERO_HIPS_NOMINAL,
                                                 DS5_ACK_ERR_ARMED);
@@ -1324,16 +1540,26 @@ bool ChassisBalanceApp::PollAsyncAck(
       return true;
     }
 
+    if (!stop_gen_.Matches(pending_hip_zero_gen_) ||
+        disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+        config_version_ != pending_hip_zero_cfg_ver_) {
+      xSemaphoreGive(ctrl_mutex_);
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_hip_zero_seq_, DS5_ACT_ZERO_HIPS_NOMINAL,
+                                                DS5_ACK_ERR_ARMED);
+      return true;
+    }
+
     hip_zero_offsets_ = new_offsets;
+    MarkConfigModifiedLocked(false);
     xSemaphoreGive(ctrl_mutex_);
     ack_out = ds5_remote::Receiver::EncodeAck(pending_hip_zero_seq_, DS5_ACT_ZERO_HIPS_NOMINAL,
                                               DS5_ACK_OK, res_mrad);
     return true;
   }
 
-  if (pending_timed_run_.load(std::memory_order_acquire) &&
+  if (pending_timed_run_.load(std::memory_order_seq_cst) &&
       static_cast<std::int32_t>(now_ms - pending_timed_run_deadline_ms_) >= 0) {
-    if (!pending_timed_run_.exchange(false, std::memory_order_acq_rel)) {
+    if (!pending_timed_run_.exchange(false, std::memory_order_seq_cst)) {
       return false;
     }
     if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) != pdTRUE) {
@@ -1341,16 +1567,17 @@ bool ChassisBalanceApp::PollAsyncAck(
                                                 DS5_ACK_ERR_UNSUPPORTED);
       return true;
     }
-    if (!stop_gen_.Matches(pending_timed_run_gen_) ||
-        disarm_cleanup_req_.load(std::memory_order_acquire) ||
-        armed_.load(std::memory_order_acquire) || bench_override_active_ ||
-        disable_tracker_.Active() || disable_tracker_.StopIncomplete()) {
-      const bool stop_inc = disable_tracker_.StopIncomplete();
+    if (disable_tracker_.StopIncomplete()) {
       xSemaphoreGive(ctrl_mutex_);
-      ack_out = ds5_remote::Receiver::EncodeAck(
-          pending_timed_run_seq_, DS5_ACT_TIMED_RUN,
-          stop_inc ? DS5_ACK_ERR_SENSOR_OFFLINE : DS5_ACK_ERR_ARMED, {0, 0, 0, 0},
-          stop_inc ? 0x200U : 0U);
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_timed_run_seq_, DS5_ACT_TIMED_RUN,
+                                                DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0}, 0x200U);
+      return true;
+    }
+    if (IsBusyForConfigMutationLocked() || !stop_gen_.Matches(pending_timed_run_gen_) ||
+        config_version_ != pending_timed_run_cfg_ver_) {
+      xSemaphoreGive(ctrl_mutex_);
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_timed_run_seq_, DS5_ACT_TIMED_RUN,
+                                                DS5_ACK_ERR_ARMED);
       return true;
     }
     if (!imu_state_.online) {
@@ -1368,12 +1595,30 @@ bool ChassisBalanceApp::PollAsyncAck(
                                                 missing_mask);
       return true;
     }
+    if (!stop_gen_.Matches(pending_timed_run_gen_) ||
+        disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+        config_version_ != pending_timed_run_cfg_ver_) {
+      xSemaphoreGive(ctrl_mutex_);
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_timed_run_seq_, DS5_ACT_TIMED_RUN,
+                                                DS5_ACK_ERR_ARMED);
+      return true;
+    }
     last_fault_ = control::RlFault::kNone;
     controller_.Reset();
     bench_cmd_ = pending_timed_run_cmd_;
     bench_end_ms_ = now_ms + static_cast<std::uint32_t>(pending_timed_run_dur_ms_);
+    active_run_gen_ = pending_timed_run_gen_;
     bench_override_active_ = true;
-    armed_.store(true, std::memory_order_release);
+    armed_.store(true, std::memory_order_seq_cst);
+    if (!stop_gen_.Matches(pending_timed_run_gen_) ||
+        disarm_cleanup_req_.load(std::memory_order_seq_cst)) {
+      armed_.store(false, std::memory_order_seq_cst);
+      bench_override_active_ = false;
+      xSemaphoreGive(ctrl_mutex_);
+      ack_out = ds5_remote::Receiver::EncodeAck(pending_timed_run_seq_, DS5_ACT_TIMED_RUN,
+                                                DS5_ACK_ERR_ARMED);
+      return true;
+    }
     xSemaphoreGive(ctrl_mutex_);
     ack_out = ds5_remote::Receiver::EncodeAck(
         pending_timed_run_seq_, DS5_ACT_TIMED_RUN, DS5_ACK_OK,
@@ -1421,7 +1666,7 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
@@ -1454,12 +1699,13 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
       imu_axis_map_ = candidate;
+      MarkConfigModifiedLocked(false);
       async_imu_seq_ = cmd.seq;
       async_imu_cmd_id_ = cmd.cmd_id;
       async_imu_ack_waiting_.store(true, std::memory_order_release);
@@ -1473,16 +1719,23 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire) || disable_tracker_.Active() ||
-          disable_tracker_.StopIncomplete()) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
       pending_hip_zero_gen_ = stop_gen_.Capture();
+      pending_hip_zero_cfg_ver_ = config_version_;
       pending_hip_zero_seq_ = cmd.seq;
       pending_hip_zero_deadline_ms_ = now_ms + kPacedPingAckWaitMs;
-      pending_hip_zero_capture_.store(true, std::memory_order_release);
+      pending_hip_zero_capture_.store(true, std::memory_order_seq_cst);
+      if (!stop_gen_.Matches(pending_hip_zero_gen_) ||
+          disarm_cleanup_req_.load(std::memory_order_seq_cst)) {
+        pending_hip_zero_capture_.store(false, std::memory_order_seq_cst);
+        xSemaphoreGive(ctrl_mutex_);
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
       xSemaphoreGive(ctrl_mutex_);
       RequestHipPing(true);
       return false;
@@ -1499,12 +1752,13 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
       hip_zero_offsets_ = target_offs;
+      MarkConfigModifiedLocked(false);
       xSemaphoreGive(ctrl_mutex_);
       RequestHipPing(true);
       ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK,
@@ -1526,12 +1780,13 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
       hip_zero_offsets_ = custom;
+      MarkConfigModifiedLocked(false);
       xSemaphoreGive(ctrl_mutex_);
       RequestHipPing(true);
       ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK,
@@ -1553,7 +1808,7 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
@@ -1561,6 +1816,7 @@ bool ChassisBalanceApp::HandleAppCommand(
       wheel_esc_ids_ = {static_cast<std::uint8_t>(l_id), static_cast<std::uint8_t>(r_id)};
       wheel_signs_ = {static_cast<float>(l_s), static_cast<float>(r_s)};
       for (auto& slot : wheel_slots_) slot.seen = false;
+      MarkConfigModifiedLocked(false);
       xSemaphoreGive(ctrl_mutex_);
       ack_out = ds5_remote::Receiver::EncodeAck(
           cmd.seq, cmd.cmd_id, DS5_ACK_OK,
@@ -1594,7 +1850,7 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
@@ -1602,6 +1858,7 @@ bool ChassisBalanceApp::HandleAppCommand(
       p.torque_scale = controller_.TorqueScale();
       controller_.SetParams(p);
       mit_exec_mode_ = mit_target;
+      MarkConfigModifiedLocked(true);
       xSemaphoreGive(ctrl_mutex_);
       ack_out = ds5_remote::Receiver::EncodeAck(
           cmd.seq, cmd.cmd_id, DS5_ACK_OK,
@@ -1625,13 +1882,14 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
       p.torque_scale = controller_.TorqueScale();
       controller_.SetParams(p);
+      MarkConfigModifiedLocked(true);
       xSemaphoreGive(ctrl_mutex_);
       ack_out = ds5_remote::Receiver::EncodeAck(
           cmd.seq, cmd.cmd_id, DS5_ACK_OK,
@@ -1650,12 +1908,13 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
       controller_.SetTorqueScale(v);
+      MarkConfigModifiedLocked(true);
       xSemaphoreGive(ctrl_mutex_);
       ack_out = ds5_remote::Receiver::EncodeAck(
           cmd.seq, cmd.cmd_id, DS5_ACK_OK,
@@ -1676,7 +1935,7 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
@@ -1684,6 +1943,7 @@ bool ChassisBalanceApp::HandleAppCommand(
       teleop_max_vx_ = vx;
       teleop_max_wz_ = wz;
       teleop_max_dz_ = dz;
+      MarkConfigModifiedLocked(false);
       xSemaphoreGive(ctrl_mutex_);
       ack_out = ds5_remote::Receiver::EncodeAck(
           cmd.seq, cmd.cmd_id, DS5_ACK_OK,
@@ -1703,24 +1963,44 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire) || bench_override_active_ ||
-          pending_timed_run_.load(std::memory_order_acquire) || disable_tracker_.Active()) {
+      const std::uint32_t gen = stop_gen_.Capture();
+      const std::uint32_t cfg_ver = config_version_;
+      if (disable_tracker_.StopIncomplete()) {
+        xSemaphoreGive(ctrl_mutex_);
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id,
+                                                  DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0}, 0x200U);
+        return true;
+      }
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
-      if (disable_tracker_.StopIncomplete() || !imu_state_.online) {
-        const std::uint32_t detail = disable_tracker_.StopIncomplete() ? 0x200U : 0x100U;
+      if (!imu_state_.online) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id,
-                                                  DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0}, detail);
+                                                  DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0}, 0x100U);
+        return true;
+      }
+      if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+          config_version_ != cfg_ver) {
+        xSemaphoreGive(ctrl_mutex_);
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
       last_fault_ = control::RlFault::kNone;
       bench_override_active_ = false;
       deadman_gate_.Latch(CurrentCmdSeq(now_ms), true);
       controller_.Reset();
-      armed_.store(true, std::memory_order_release);
+      active_run_gen_ = gen;
+      armed_.store(true, std::memory_order_seq_cst);
+      if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_seq_cst)) {
+        armed_.store(false, std::memory_order_seq_cst);
+        bench_override_active_ = false;
+        xSemaphoreGive(ctrl_mutex_);
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
       xSemaphoreGive(ctrl_mutex_);
       RequestHipPing(true);
       ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_OK, {1, 0, 0, 0});
@@ -1741,25 +2021,37 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire) || bench_override_active_ ||
-          pending_timed_run_.load(std::memory_order_acquire) || disable_tracker_.Active()) {
+      if (disable_tracker_.StopIncomplete()) {
+        xSemaphoreGive(ctrl_mutex_);
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id,
+                                                  DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0}, 0x200U);
+        return true;
+      }
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
       }
-      if (disable_tracker_.StopIncomplete() || !imu_state_.online) {
-        const std::uint32_t detail = disable_tracker_.StopIncomplete() ? 0x200U : 0x100U;
+      if (!imu_state_.online) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id,
-                                                  DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0}, detail);
+                                                  DS5_ACK_ERR_SENSOR_OFFLINE, {0, 0, 0, 0}, 0x100U);
         return true;
       }
       pending_timed_run_gen_ = stop_gen_.Capture();
+      pending_timed_run_cfg_ver_ = config_version_;
       pending_timed_run_seq_ = cmd.seq;
       pending_timed_run_deadline_ms_ = now_ms + kPacedPingAckWaitMs;
       pending_timed_run_dur_ms_ = dur_ms;
       pending_timed_run_cmd_ = control::RlChassisCommand{vx, wz, dz, true};
-      pending_timed_run_.store(true, std::memory_order_release);
+      pending_timed_run_.store(true, std::memory_order_seq_cst);
+      if (!stop_gen_.Matches(pending_timed_run_gen_) ||
+          disarm_cleanup_req_.load(std::memory_order_seq_cst)) {
+        pending_timed_run_.store(false, std::memory_order_seq_cst);
+        xSemaphoreGive(ctrl_mutex_);
+        ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
+        return true;
+      }
       xSemaphoreGive(ctrl_mutex_);
       RequestHipPing(true);
       return false;
@@ -1774,7 +2066,7 @@ bool ChassisBalanceApp::HandleAppCommand(
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
         return true;
       }
-      if (armed_.load(std::memory_order_acquire)) {
+      if (IsBusyForConfigMutationLocked()) {
         xSemaphoreGive(ctrl_mutex_);
         ack_out = ds5_remote::Receiver::EncodeAck(cmd.seq, cmd.cmd_id, DS5_ACK_ERR_ARMED);
         return true;
@@ -1845,27 +2137,32 @@ Ds5FeedbackHint ChassisBalanceApp::GetDs5FeedbackHint(
 
 void ChassisBalanceApp::PrintStatus() {
   using LibXR::STDIO;
-  const TelemetrySnapshot t = CopyTelemetry();
-  control::RlChassisParams params = controller_.Params();
-  MitExecMode mit_mode = mit_exec_mode_;
-  control::RlFault saved_last_fault = control::RlFault::kNone;
-  const char* prof_name = "custom";
-  int prof_def_s = default_run_s_;
-  bool stop_inc = false;
-  std::uint32_t tx_fails = 0U;
-  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-    params = controller_.Params();
-    mit_mode = mit_exec_mode_;
-    saved_last_fault = last_fault_;
-    prof_name = ActiveProfileName();
-    prof_def_s = default_run_s_;
-    stop_inc = disable_tracker_.StopIncomplete();
-    tx_fails = disable_tracker_.TxFailCount();
-    xSemaphoreGive(ctrl_mutex_);
+  if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
+    STDIO::Printf<"系统忙，无法原子读取状态\r\n">();
+    return;
   }
+  const TelemetrySnapshot t = telemetry_;
+  const control::RlChassisParams params = controller_.Params();
+  const MitExecMode mit_mode = mit_exec_mode_;
+  const control::RlFault saved_last_fault = last_fault_;
+  const char* prof_name = ActiveProfileName();
+  const int prof_def_s = default_run_s_;
+  const bool stop_inc = disable_tracker_.StopIncomplete();
+  const std::uint32_t tx_fails = disable_tracker_.TxFailCount();
+  const std::uint32_t act_tx_fails = active_tx_fail_count_;
+  const std::uint32_t cfg_ver = config_version_;
+  const bool is_armed = armed_.load(std::memory_order_seq_cst);
+  const auto hip_offs = hip_zero_offsets_;
+  const auto hip_ids = hip_ids_;
+  const auto hip_sgns = hip_signs_;
+  const auto wheel_ids = wheel_esc_ids_;
+  const auto wheel_sgns = wheel_signs_;
+  const float wheel_ratio = wheel_gear_ratio_;
+  const PolicyStats ps = policy_runner_.Stats(params.model_kind);
+  xSemaphoreGive(ctrl_mutex_);
+
   const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
   const auto kind = params.model_kind;
-  const PolicyStats& ps = policy_runner_.Stats(kind);
   const auto& nom = params.nom_hips;
 
   char scale_s[16], kp_s[16], kd_s[16], hip_lim_s[16], whl_lim_s[16];
@@ -1883,20 +2180,20 @@ void ChassisBalanceApp::PrintStatus() {
       task_handle_ ? static_cast<unsigned>(uxTaskGetStackHighWaterMark(task_handle_)) : 0U;
 
   STDIO::Printf<"=== RL 底盘平衡状态 ===\r\n">();
-  STDIO::Printf<"  模型: %s | 站起路由: %s | 档位: %s(%ds) | init=%d | 推理: %lu次 (失败%lu) last=%luus max=%luus\r\n">(
+  STDIO::Printf<"  模型: %s | 站起路由: %s | 档位: %s(%ds,v%lu) | init=%d | 推理: %lu次 (失败%lu) last=%luus max=%luus\r\n">(
       control::RlModelKindName(kind), control::StandupModeName(params.standup_mode), prof_name,
-      prof_def_s, ps.initialized ? 1 : 0, static_cast<unsigned long>(ps.run_count),
-      static_cast<unsigned long>(ps.fail_count), static_cast<unsigned long>(ps.last_us),
-      static_cast<unsigned long>(ps.max_us));
+      prof_def_s, static_cast<unsigned long>(cfg_ver), ps.initialized ? 1 : 0,
+      static_cast<unsigned long>(ps.run_count), static_cast<unsigned long>(ps.fail_count),
+      static_cast<unsigned long>(ps.last_us), static_cast<unsigned long>(ps.max_us));
   STDIO::Printf<"  状态: armed=%d hw_en=%d mode=%s fault=%s last_fault=%s | MIT=%s scale=%s | loop=%luHz stack余=%uW\r\n">(
-      armed_.load(std::memory_order_relaxed) ? 1 : 0, t.motors_hw_enabled ? 1 : 0,
+      is_armed ? 1 : 0, t.motors_hw_enabled ? 1 : 0,
       control::RlModeName(t.out.mode), control::RlFaultName(t.out.fault),
       control::RlFaultName(saved_last_fault),
       mit_mode == MitExecMode::kImpedance ? "imp(20kHz)" : "tau(纯力矩)", scale_s,
       static_cast<unsigned long>(t.loop_hz), stack_free_words);
-  STDIO::Printf<"  调参: kp=%s kd=%s hip_lim=%sNm whl_lim=%sNm start_up_z=%s run_up_z=%s timeout=%ss lqr_delay=%ss | stop_inc=%d tx_fail=%lu\r\n">(
+  STDIO::Printf<"  调参: kp=%s kd=%s hip_lim=%sNm whl_lim=%sNm start_up_z=%s run_up_z=%s timeout=%ss lqr_delay=%ss | stop_inc=%d dis_tx=%lu act_tx=%lu\r\n">(
       kp_s, kd_s, hip_lim_s, whl_lim_s, upz_s, run_upz_s, to_s, delay_s, stop_inc ? 1 : 0,
-      static_cast<unsigned long>(tx_fails));
+      static_cast<unsigned long>(tx_fails), static_cast<unsigned long>(act_tx_fails));
   LibXR::Thread::Sleep(2);
 
   char r_s[16], p_s[16], y_s[16], ux_s[16], uy_s[16], uz_s[16], gx_s[16], gy_s[16], gz_s[16];
@@ -1919,23 +2216,23 @@ void ChassisBalanceApp::PrintStatus() {
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t bus = 0;
     const bool seen = ReadHipSnapshot(k, fb, ms, bus, cnt);
-    const float sgn = hip_signs_[k] >= 0.0f ? 1.0f : -1.0f;
-    const float q_mod = seen ? sgn * (fb.position - hip_zero_offsets_[k]) : 0.0f;
+    const float sgn = hip_sgns[k] >= 0.0f ? 1.0f : -1.0f;
+    const float q_mod = seen ? sgn * (fb.position - hip_offs[k]) : 0.0f;
     char pm_s[16], qm_s[16], nom_s[16], off_s[16], tau_s[16];
     FmtFixed(pm_s, sizeof(pm_s), fb.position, 3);
     FmtFixed(qm_s, sizeof(qm_s), q_mod, 3);
     FmtFixed(nom_s, sizeof(nom_s), nom[k], 3);
-    FmtFixed(off_s, sizeof(off_s), hip_zero_offsets_[k], 3);
+    FmtFixed(off_s, sizeof(off_s), hip_offs[k], 3);
     FmtFixed(tau_s, sizeof(tau_s), t.out.tau_hip[k], 2);
     if (seen) {
       STDIO::Printf<"  Hip[%s] ID=%u CAN%u age=%lums st=%u | p_mot=%s -> q=%s (nom=%s off=%s) cmd_tau=%sNm %dC\r\n">(
-          kHipLabels[k], hip_ids_[k], static_cast<unsigned>(bus + 1U),
+          kHipLabels[k], hip_ids[k], static_cast<unsigned>(bus + 1U),
           static_cast<unsigned long>(drivers::SafeElapsedMs(now_ms, ms)),
           static_cast<unsigned>(fb.state), pm_s, qm_s, nom_s, off_s, tau_s,
           static_cast<int>(fb.mos_temp));
     } else {
       STDIO::Printf<"  Hip[%s] ID=%u 未收到 0x006 反馈 (off=%s, nom=%s)\r\n">(
-          kHipLabels[k], hip_ids_[k], off_s, nom_s);
+          kHipLabels[k], hip_ids[k], off_s, nom_s);
     }
     LibXR::Thread::Sleep(2);
   }
@@ -1945,21 +2242,21 @@ void ChassisBalanceApp::PrintStatus() {
     std::uint32_t ms = 0, cnt = 0;
     std::uint8_t bus = 0;
     const bool seen = ReadWheelSnapshot(w, fb, ms, bus, cnt);
-    const float sgn = wheel_signs_[w] >= 0.0f ? 1.0f : -1.0f;
+    const float sgn = wheel_sgns[w] >= 0.0f ? 1.0f : -1.0f;
     const float dq =
-        seen ? sgn * drivers::WheelRadPerSecFromRpm(fb.rpm, wheel_gear_ratio_) : 0.0f;
+        seen ? sgn * drivers::WheelRadPerSecFromRpm(fb.rpm, wheel_ratio) : 0.0f;
     char dq_s[16], tau_s[16];
     FmtFixed(dq_s, sizeof(dq_s), dq, 2);
     FmtFixed(tau_s, sizeof(tau_s), t.out.tau_wheel[w], 2);
     if (seen) {
       STDIO::Printf<"  Whl[%s] ESC=%u CAN%u age=%lums | rpm=%d (sgn=%d) -> dq=%srad/s cmd_tau=%sNm %uC\r\n">(
-          kWheelLabels[w], wheel_esc_ids_[w], static_cast<unsigned>(bus + 1U),
+          kWheelLabels[w], wheel_ids[w], static_cast<unsigned>(bus + 1U),
           static_cast<unsigned long>(drivers::SafeElapsedMs(now_ms, ms)),
           static_cast<int>(fb.rpm), sgn >= 0.0f ? 1 : -1, dq_s, tau_s,
           static_cast<unsigned>(fb.temperature_c));
     } else {
       STDIO::Printf<"  Whl[%s] ESC=%u 未收到 0x20%u 反馈\r\n">(
-          kWheelLabels[w], wheel_esc_ids_[w], wheel_esc_ids_[w]);
+          kWheelLabels[w], wheel_ids[w], wheel_ids[w]);
     }
     LibXR::Thread::Sleep(2);
   }
@@ -1986,7 +2283,7 @@ int ChassisBalanceApp::CmdBench(int argc, char** argv) {
       STDIO::Printf<"系统忙，无法运行推理基准测试\r\n">();
       return 1;
     }
-    if (armed_.load(std::memory_order_acquire)) {
+    if (IsBusyForConfigMutationLocked()) {
       xSemaphoreGive(ctrl_mutex_);
       STDIO::Printf<"请先执行 rl stop 再运行推理基准测试\r\n">();
       return 1;
@@ -2049,11 +2346,12 @@ int ChassisBalanceApp::CmdDiag(int argc, char** argv) {
 int ChassisBalanceApp::CmdModel(int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 3) {
-    control::RlModelKind cur = controller_.Params().model_kind;
-    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-      cur = controller_.Params().model_kind;
-      xSemaphoreGive(ctrl_mutex_);
+    if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
+      STDIO::Printf<"系统忙，无法读取当前模型\r\n">();
+      return 1;
     }
+    const control::RlModelKind cur = controller_.Params().model_kind;
+    xSemaphoreGive(ctrl_mutex_);
     STDIO::Printf<"当前模型: %s (用法: rl model <chassis|full>)\r\n">(
         control::RlModelKindName(cur));
     return 0;
@@ -2073,15 +2371,16 @@ int ChassisBalanceApp::CmdModel(int argc, char** argv) {
     STDIO::Printf<"系统忙，切换策略模型失败\r\n">();
     return 1;
   }
-  if (armed_.load(std::memory_order_acquire)) {
+  if (IsBusyForConfigMutationLocked()) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"请先执行 rl stop 再切换策略模型\r\n">();
+    STDIO::Printf<"请先执行 rl stop 并等待停机确认后再切换策略模型\r\n">();
     return 1;
   }
   const float prev_scale = controller_.TorqueScale();
   auto p = control::PresetRlChassisParams(target);
   p.torque_scale = prev_scale;
   controller_.SetParams(p);
+  MarkConfigModifiedLocked(true);
   xSemaphoreGive(ctrl_mutex_);
   STDIO::Printf<"已切换为 %s\r\n">(control::RlModelKindName(target));
   return 0;
@@ -2090,11 +2389,12 @@ int ChassisBalanceApp::CmdModel(int argc, char** argv) {
 int ChassisBalanceApp::CmdMode(int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 3) {
-    control::StandupMode cur = controller_.Params().standup_mode;
-    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-      cur = controller_.Params().standup_mode;
-      xSemaphoreGive(ctrl_mutex_);
+    if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
+      STDIO::Printf<"系统忙，无法读取当前站起模式\r\n">();
+      return 1;
     }
+    const control::StandupMode cur = controller_.Params().standup_mode;
+    xSemaphoreGive(ctrl_mutex_);
     STDIO::Printf<"当前站起模式: %s (用法: rl mode [rl_headless|lqr_headless|rl_full|lqr_full|direct])\r\n">(
         control::StandupModeName(cur));
     return 0;
@@ -2125,13 +2425,14 @@ int ChassisBalanceApp::CmdMode(int argc, char** argv) {
     STDIO::Printf<"系统忙，切换站起模式失败\r\n">();
     return 1;
   }
-  if (armed_.load(std::memory_order_acquire)) {
+  if (IsBusyForConfigMutationLocked()) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"请先执行 rl stop 再切换站起模式\r\n">();
+    STDIO::Printf<"请先执行 rl stop 并等待停机确认后再切换站起模式\r\n">();
     return 1;
   }
   p.torque_scale = controller_.TorqueScale();
   controller_.SetParams(p);
+  MarkConfigModifiedLocked(true);
   xSemaphoreGive(ctrl_mutex_);
   STDIO::Printf<"已切换站起模式: %s (模型=%s)\r\n">(
       control::StandupModeName(target), control::RlModelKindName(p.model_kind));
@@ -2141,15 +2442,14 @@ int ChassisBalanceApp::CmdMode(int argc, char** argv) {
 int ChassisBalanceApp::CmdProfile(int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 3) {
-    const char* name = "custom";
-    int def_s = 6;
-    control::RlChassisParams p = controller_.Params();
-    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-      name = ActiveProfileName();
-      def_s = default_run_s_;
-      p = controller_.Params();
-      xSemaphoreGive(ctrl_mutex_);
+    if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
+      STDIO::Printf<"系统忙，无法读取安全测试档位\r\n">();
+      return 1;
     }
+    const char* name = ActiveProfileName();
+    const int def_s = default_run_s_;
+    const control::RlChassisParams p = controller_.Params();
+    xSemaphoreGive(ctrl_mutex_);
     char b0[16], b1[16], b2[16], b3[16], b4[16];
     FmtFixed(b0, sizeof(b0), p.torque_scale, 2);
     FmtFixed(b1, sizeof(b1), p.hw_hip_torque_limit, 1);
@@ -2171,9 +2471,9 @@ int ChassisBalanceApp::CmdProfile(int argc, char** argv) {
     STDIO::Printf<"系统忙，切换安全档位失败\r\n">();
     return 1;
   }
-  if (armed_.load(std::memory_order_acquire)) {
+  if (IsBusyForConfigMutationLocked()) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"请先执行 rl stop 再切换安全档位\r\n">();
+    STDIO::Printf<"请先执行 rl stop 并等待停机确认后再切换安全档位\r\n">();
     return 1;
   }
   ApplySafeProfileLocked(idx);
@@ -2196,16 +2496,15 @@ int ChassisBalanceApp::CmdProfile(int argc, char** argv) {
 int ChassisBalanceApp::CmdTune(int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 3) {
-    control::RlChassisParams p = controller_.Params();
-    const char* prof_name = "custom";
-    int prof_def_s = default_run_s_;
-    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-      p = controller_.Params();
-      prof_name = ActiveProfileName();
-      prof_def_s = default_run_s_;
-      xSemaphoreGive(ctrl_mutex_);
+    if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
+      STDIO::Printf<"系统忙，无法读取 RL 调参\r\n">();
+      return 1;
     }
-    char b0[16], b1[16], b2[16], b3[16], b4[16], b5[16];
+    const control::RlChassisParams p = controller_.Params();
+    const char* prof_name = ActiveProfileName();
+    const int prof_def_s = default_run_s_;
+    xSemaphoreGive(ctrl_mutex_);
+    char b0[16], b1[16], b2[16], b3[16], b4[16];
     FmtFixed(b0, sizeof(b0), p.hip_kp, 2);
     FmtFixed(b1, sizeof(b1), p.hip_kd, 2);
     FmtFixed(b2, sizeof(b2), p.torque_scale, 2);
@@ -2222,9 +2521,6 @@ int ChassisBalanceApp::CmdTune(int argc, char** argv) {
         b0, b1, b2, b3, b4);
     FmtFixed(b0, sizeof(b0), p.hard_pair_diff_min, 2);
     FmtFixed(b1, sizeof(b1), p.hard_pair_diff_max, 2);
-    FmtFixed(b2, sizeof(b2), p.hard_hip_angle_limit, 2);
-    (void)b2;
-    (void)b5;
     STDIO::Printf<"         hard_pair_diff_min=%s hard_pair_diff_max=%s\r\n">(b0, b1);
     return 0;
   }
@@ -2293,9 +2589,9 @@ int ChassisBalanceApp::CmdTune(int argc, char** argv) {
     STDIO::Printf<"系统忙，修改调参失败\r\n">();
     return 1;
   }
-  if (armed_.load(std::memory_order_acquire)) {
+  if (IsBusyForConfigMutationLocked()) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"请先执行 rl stop 再修改调参\r\n">();
+    STDIO::Printf<"请先执行 rl stop 并等待停机确认后再修改调参\r\n">();
     return 1;
   }
   auto& p = controller_.MutableParams();
@@ -2309,6 +2605,7 @@ int ChassisBalanceApp::CmdTune(int argc, char** argv) {
   else if (key == "start_up_z") p.start_min_up_z = val;
   else if (key == "run_up_z") p.run_min_up_z = val;
   controller_.Reset();
+  MarkConfigModifiedLocked(true);
   xSemaphoreGive(ctrl_mutex_);
 
   char val_s[16];
@@ -2319,26 +2616,25 @@ int ChassisBalanceApp::CmdTune(int argc, char** argv) {
 
 int ChassisBalanceApp::CmdDump() {
   using LibXR::STDIO;
-  const TelemetrySnapshot t = CopyTelemetry();
-  control::RlChassisParams p = controller_.Params();
-  MitExecMode mit_mode = mit_exec_mode_;
-  control::RlFault saved_last_fault = control::RlFault::kNone;
-  const char* prof_name = "custom";
-  int prof_def_s = default_run_s_;
-  bool stop_inc = false;
-  std::uint32_t tx_fails = 0U;
-  if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-    p = controller_.Params();
-    mit_mode = mit_exec_mode_;
-    saved_last_fault = last_fault_;
-    prof_name = ActiveProfileName();
-    prof_def_s = default_run_s_;
-    stop_inc = disable_tracker_.StopIncomplete();
-    tx_fails = disable_tracker_.TxFailCount();
-    xSemaphoreGive(ctrl_mutex_);
+  if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
+    STDIO::Printf<"{\"error\":\"ctrl_mutex_busy\"}\r\n">();
+    return 1;
   }
+  const TelemetrySnapshot t = telemetry_;
+  const control::RlChassisParams p = controller_.Params();
+  const MitExecMode mit_mode = mit_exec_mode_;
+  const control::RlFault saved_last_fault = last_fault_;
+  const char* prof_name = ActiveProfileName();
+  const int prof_def_s = default_run_s_;
+  const bool stop_inc = disable_tracker_.StopIncomplete();
+  const std::uint32_t tx_fails = disable_tracker_.TxFailCount();
+  const std::uint32_t act_tx_fails = active_tx_fail_count_;
+  const std::uint32_t cfg_ver = config_version_;
+  const bool is_armed = armed_.load(std::memory_order_seq_cst);
+  const PolicyStats ps = policy_runner_.Stats(p.model_kind);
+  xSemaphoreGive(ctrl_mutex_);
+
   const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
-  const PolicyStats& ps = policy_runner_.Stats(p.model_kind);
 
   char b0[16], b1[16], b2[16], b3[16], b4[16], b5[16], b6[16];
 
@@ -2348,7 +2644,7 @@ int ChassisBalanceApp::CmdDump() {
       static_cast<unsigned>(t.out.fault), control::RlFaultName(t.out.fault),
       control::RlFaultName(saved_last_fault));
   STDIO::Printf<",\"armed\":%d,\"hw_enabled\":%d,\"imu_online\":%d,\"hips_online\":%d,\"wheels_online\":%d,\"full_model\":%d,\"mit_pure_torque\":%d,\"stop_incomplete\":%d,\"disable_tx_fails\":%lu">(
-      armed_.load(std::memory_order_relaxed) ? 1 : 0, t.motors_hw_enabled ? 1 : 0,
+      is_armed ? 1 : 0, t.motors_hw_enabled ? 1 : 0,
       t.state.imu_online ? 1 : 0, t.state.hips_online ? 1 : 0, t.state.wheels_online ? 1 : 0,
       p.model_kind == control::RlModelKind::kFullVehicle ? 1 : 0,
       mit_mode == MitExecMode::kPureTorque ? 1 : 0, stop_inc ? 1 : 0,
@@ -2405,9 +2701,10 @@ int ChassisBalanceApp::CmdDump() {
   FmtFixed(b2, sizeof(b2), p.hard_hip_angle_limit, 2);
   FmtFixed(b3, sizeof(b3), p.hard_pair_diff_min, 2);
   FmtFixed(b4, sizeof(b4), p.hard_pair_diff_max, 2);
-  STDIO::Printf<",\"standup_timeout_s\":%s,\"lqr_delay_s\":%s,\"hard_hip_angle_limit\":%s,\"hard_pair_diff_min\":%s,\"hard_pair_diff_max\":%s,\"loop_hz\":%lu,\"infer_last_us\":%lu,\"infer_max_us\":%lu}\r\n">(
+  STDIO::Printf<",\"standup_timeout_s\":%s,\"lqr_delay_s\":%s,\"hard_hip_angle_limit\":%s,\"hard_pair_diff_min\":%s,\"hard_pair_diff_max\":%s,\"loop_hz\":%lu,\"infer_last_us\":%lu,\"infer_max_us\":%lu,\"active_tx_fails\":%lu,\"config_version\":%lu}\r\n">(
       b0, b1, b2, b3, b4, static_cast<unsigned long>(t.loop_hz),
-      static_cast<unsigned long>(ps.last_us), static_cast<unsigned long>(ps.max_us));
+      static_cast<unsigned long>(ps.last_us), static_cast<unsigned long>(ps.max_us),
+      static_cast<unsigned long>(act_tx_fails), static_cast<unsigned long>(cfg_ver));
   return 0;
 }
 
@@ -2423,12 +2720,13 @@ int ChassisBalanceApp::CmdZero(int argc, char** argv) {
       STDIO::Printf<"系统忙，修改关节零点失败\r\n">();
       return 1;
     }
-    if (armed_.load(std::memory_order_acquire)) {
+    if (IsBusyForConfigMutationLocked()) {
       xSemaphoreGive(ctrl_mutex_);
-      STDIO::Printf<"请先执行 rl stop 再修改关节零点\r\n">();
+      STDIO::Printf<"请先执行 rl stop 并等待停机确认后再修改关节零点\r\n">();
       return 1;
     }
     hip_zero_offsets_ = kPresetHipZeroOffsets;
+    MarkConfigModifiedLocked(false);
     xSemaphoreGive(ctrl_mutex_);
     STDIO::Printf<"已恢复实车预设关节零点偏移\r\n">();
     return 0;
@@ -2438,28 +2736,31 @@ int ChassisBalanceApp::CmdZero(int argc, char** argv) {
       STDIO::Printf<"系统忙，修改关节零点失败\r\n">();
       return 1;
     }
-    if (armed_.load(std::memory_order_acquire)) {
+    if (IsBusyForConfigMutationLocked()) {
       xSemaphoreGive(ctrl_mutex_);
-      STDIO::Printf<"请先执行 rl stop 再修改关节零点\r\n">();
+      STDIO::Printf<"请先执行 rl stop 并等待停机确认后再修改关节零点\r\n">();
       return 1;
     }
     hip_zero_offsets_ = {0.0f, 0.0f, 0.0f, 0.0f};
+    MarkConfigModifiedLocked(false);
     xSemaphoreGive(ctrl_mutex_);
     STDIO::Printf<"已将关节零点偏移置为 0\r\n">();
     return 0;
   }
   if (sub == "nom") {
+    PrepScope prep_guard(active_prep_count_);
     if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
       STDIO::Printf<"系统忙，写入关节零点失败\r\n">();
       return 1;
     }
-    if (armed_.load(std::memory_order_acquire) || disable_tracker_.Active() ||
-        disable_tracker_.StopIncomplete()) {
+    if (IsBusyForConfigMutationLocked()) {
       xSemaphoreGive(ctrl_mutex_);
-      STDIO::Printf<"请先执行 rl stop 再修改关节零点\r\n">();
+      STDIO::Printf<"请先执行 rl stop 并等待停机确认后再修改关节零点\r\n">();
       return 1;
     }
+    prep_guard.AcquireLocked();
     const std::uint32_t gen = stop_gen_.Capture();
+    const std::uint32_t cfg_ver = config_version_;
     xSemaphoreGive(ctrl_mutex_);
 
     RequestHipPing(true);
@@ -2469,10 +2770,13 @@ int ChassisBalanceApp::CmdZero(int argc, char** argv) {
       STDIO::Printf<"系统忙，写入关节零点失败\r\n">();
       return 1;
     }
-    if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_acquire) ||
-        armed_.load(std::memory_order_acquire) || disable_tracker_.StopIncomplete()) {
+    if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+        config_version_ != cfg_ver || armed_.load(std::memory_order_seq_cst) ||
+        bench_override_active_ || pending_timed_run_.load(std::memory_order_seq_cst) ||
+        pending_hip_zero_capture_.load(std::memory_order_seq_cst) || disable_tracker_.Active() ||
+        disable_tracker_.StopIncomplete() || (active_prep_count_.load(std::memory_order_seq_cst) > 1U)) {
       xSemaphoreGive(ctrl_mutex_);
-      STDIO::Printf<"操作已被 rl stop 中断，拒绝写入关节零点\r\n">();
+      STDIO::Printf<"操作已被 rl stop 中断或配置变更，拒绝写入关节零点\r\n">();
       return 1;
     }
     const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
@@ -2492,7 +2796,14 @@ int ChassisBalanceApp::CmdZero(int argc, char** argv) {
       const float sgn = hip_signs_[k] >= 0.0f ? 1.0f : -1.0f;
       new_offsets[k] = fb.position - sgn * nom[k];
     }
+    if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+        config_version_ != cfg_ver) {
+      xSemaphoreGive(ctrl_mutex_);
+      STDIO::Printf<"操作已被 rl stop 中断，拒绝写入关节零点\r\n">();
+      return 1;
+    }
     hip_zero_offsets_ = new_offsets;
+    MarkConfigModifiedLocked(false);
     xSemaphoreGive(ctrl_mutex_);
     char o0[16], o1[16], o2[16], o3[16];
     FmtFixed(o0, sizeof(o0), new_offsets[0], 3);
@@ -2509,11 +2820,12 @@ int ChassisBalanceApp::CmdZero(int argc, char** argv) {
 int ChassisBalanceApp::CmdScale(int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 3) {
-    float cur_scale = controller_.TorqueScale();
-    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-      cur_scale = controller_.TorqueScale();
-      xSemaphoreGive(ctrl_mutex_);
+    if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
+      STDIO::Printf<"系统忙，无法读取安全力矩增益\r\n">();
+      return 1;
     }
+    const float cur_scale = controller_.TorqueScale();
+    xSemaphoreGive(ctrl_mutex_);
     char s[16];
     FmtFixed(s, sizeof(s), cur_scale, 2);
     STDIO::Printf<"当前安全力矩增益 scale=%s (用法: rl scale <0.0..1.0>)\r\n">(s);
@@ -2530,12 +2842,13 @@ int ChassisBalanceApp::CmdScale(int argc, char** argv) {
     STDIO::Printf<"系统忙，修改安全力矩增益失败\r\n">();
     return 1;
   }
-  if (armed_.load(std::memory_order_acquire)) {
+  if (IsBusyForConfigMutationLocked()) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"请先执行 rl stop 再修改安全力矩增益\r\n">();
+    STDIO::Printf<"请先执行 rl stop 并等待停机确认后再修改安全力矩增益\r\n">();
     return 1;
   }
   controller_.SetTorqueScale(v);
+  MarkConfigModifiedLocked(true);
   xSemaphoreGive(ctrl_mutex_);
   char s[16];
   FmtFixed(s, sizeof(s), v, 2);
@@ -2546,11 +2859,12 @@ int ChassisBalanceApp::CmdScale(int argc, char** argv) {
 int ChassisBalanceApp::CmdMitMode(int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 3) {
-    MitExecMode cur = MitExecMode::kPureTorque;
-    if (ctrl_mutex_ != nullptr && xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-      cur = mit_exec_mode_;
-      xSemaphoreGive(ctrl_mutex_);
+    if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
+      STDIO::Printf<"系统忙，无法读取 MIT 模式\r\n">();
+      return 1;
     }
+    const MitExecMode cur = mit_exec_mode_;
+    xSemaphoreGive(ctrl_mutex_);
     STDIO::Printf<"当前 MIT 模式: %s (用法: rl mit <imp|tau>)\r\n">(
         cur == MitExecMode::kImpedance ? "imp" : "tau");
     return 0;
@@ -2569,12 +2883,13 @@ int ChassisBalanceApp::CmdMitMode(int argc, char** argv) {
     STDIO::Printf<"系统忙，切换 MIT 模式失败\r\n">();
     return 1;
   }
-  if (armed_.load(std::memory_order_acquire)) {
+  if (IsBusyForConfigMutationLocked()) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"请先执行 rl stop 再切换 MIT 执行模式\r\n">();
+    STDIO::Printf<"请先执行 rl stop 并等待停机确认后再切换 MIT 执行模式\r\n">();
     return 1;
   }
   mit_exec_mode_ = target;
+  MarkConfigModifiedLocked(true);
   xSemaphoreGive(ctrl_mutex_);
   STDIO::Printf<"已切换 MIT 模式为 %s\r\n">(argv[2]);
   return 0;
@@ -2599,14 +2914,15 @@ int ChassisBalanceApp::CmdWheelMap(int argc, char** argv) {
     STDIO::Printf<"系统忙，更新轮映射失败\r\n">();
     return 1;
   }
-  if (armed_.load(std::memory_order_acquire)) {
+  if (IsBusyForConfigMutationLocked()) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"请先执行 rl stop 再修改轮电机映射\r\n">();
+    STDIO::Printf<"请先执行 rl stop 并等待停机确认后再修改轮电机映射\r\n">();
     return 1;
   }
   wheel_esc_ids_ = {static_cast<std::uint8_t>(l_id), static_cast<std::uint8_t>(r_id)};
   wheel_signs_ = {static_cast<float>(l_s), static_cast<float>(r_s)};
   for (auto& slot : wheel_slots_) slot.seen = false;
+  MarkConfigModifiedLocked(false);
   xSemaphoreGive(ctrl_mutex_);
   STDIO::Printf<"已更新轮映射: L=ESC%d(%+d), R=ESC%d(%+d)\r\n">(l_id, l_s, r_id, r_s);
   return 0;
@@ -2637,13 +2953,14 @@ int ChassisBalanceApp::CmdImuMap(int argc, char** argv) {
     STDIO::Printf<"系统忙，更新 IMU 轴映射失败\r\n">();
     return 1;
   }
-  if (armed_.load(std::memory_order_acquire)) {
+  if (IsBusyForConfigMutationLocked()) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"请先执行 rl stop 再修改 IMU 轴映射\r\n">();
+    STDIO::Printf<"请先执行 rl stop 并等待停机确认后再修改 IMU 轴映射\r\n">();
     return 1;
   }
   imu_axis_map_ = candidate;
   imu_recal_req_.store(true, std::memory_order_release);
+  MarkConfigModifiedLocked(false);
   xSemaphoreGive(ctrl_mutex_);
   LibXR::Thread::Sleep(250);
   STDIO::Printf<"已更新 IMU 轴映射并重新初始化水平姿态\r\n">();
@@ -2652,26 +2969,21 @@ int ChassisBalanceApp::CmdImuMap(int argc, char** argv) {
 
 int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
   using LibXR::STDIO;
-  int secs = default_run_s_;
+  int secs = 0;
   if (argc >= 3) {
     secs = std::atoi(argv[2]);
-  }
-  if (secs < 1 || secs > 30) {
-    STDIO::Printf<"运行秒数范围 1..30 (用法: rl run [秒 1..30] [vx m/s] [wz rad/s] [dz m])\r\n">();
-    return 1;
+    if (secs < 1 || secs > 30) {
+      STDIO::Printf<"运行秒数范围 1..30 (用法: rl run [秒 1..30] [vx m/s] [wz rad/s] [dz m])\r\n">();
+      return 1;
+    }
   }
   const float vx = (argc >= 4) ? static_cast<float>(std::atof(argv[3])) : 0.0f;
   const float wz = (argc >= 5) ? static_cast<float>(std::atof(argv[4])) : 0.0f;
   const float dz = (argc >= 6) ? static_cast<float>(std::atof(argv[5])) : 0.0f;
 
+  PrepScope prep_guard(active_prep_count_);
   if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
     STDIO::Printf<"系统忙，启动 RL 定时运行失败\r\n">();
-    return 1;
-  }
-  if (armed_.load(std::memory_order_acquire) || bench_override_active_ ||
-      pending_timed_run_.load(std::memory_order_acquire) || disable_tracker_.Active()) {
-    xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"拒绝启动: 当前已处于解锁运行或停机确认态，请先执行 rl stop\r\n">();
     return 1;
   }
   if (disable_tracker_.StopIncomplete()) {
@@ -2679,10 +2991,22 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
     STDIO::Printf<"拒绝启动: 上次停机未确认完成 (stop_incomplete=1)，请先执行 rl stop\r\n">();
     return 1;
   }
+  if (IsBusyForConfigMutationLocked()) {
+    xSemaphoreGive(ctrl_mutex_);
+    STDIO::Printf<"拒绝启动: 当前已处于解锁运行或停机确认态，请先执行 rl stop\r\n">();
+    return 1;
+  }
   if (argc < 3) {
     secs = default_run_s_;
   }
+  if (secs < 1 || secs > 30) {
+    xSemaphoreGive(ctrl_mutex_);
+    STDIO::Printf<"运行秒数范围 1..30 (用法: rl run [秒 1..30] [vx m/s] [wz rad/s] [dz m])\r\n">();
+    return 1;
+  }
+  prep_guard.AcquireLocked();
   const std::uint32_t gen = stop_gen_.Capture();
+  const std::uint32_t cfg_ver = config_version_;
   xSemaphoreGive(ctrl_mutex_);
 
   // 启动前先用分拍零增益查询确认 IMU、4 路关节与双轮全部在线
@@ -2704,11 +3028,13 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
     STDIO::Printf<"系统忙，启动 RL 定时运行失败\r\n">();
     return 1;
   }
-  if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_acquire) ||
-      armed_.load(std::memory_order_acquire) || bench_override_active_ ||
-      disable_tracker_.Active() || disable_tracker_.StopIncomplete()) {
+  if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+      config_version_ != cfg_ver || armed_.load(std::memory_order_seq_cst) ||
+      bench_override_active_ || pending_timed_run_.load(std::memory_order_seq_cst) ||
+      pending_hip_zero_capture_.load(std::memory_order_seq_cst) || disable_tracker_.Active() ||
+      disable_tracker_.StopIncomplete() || (active_prep_count_.load(std::memory_order_seq_cst) > 1U)) {
     xSemaphoreGive(ctrl_mutex_);
-    STDIO::Printf<"拒绝启动: 等待期间收到 rl stop 或停机未确认，请重试\r\n">();
+    STDIO::Printf<"拒绝启动: 等待期间收到 rl stop、停机未确认或配置已变更，请重试\r\n">();
     return 1;
   }
   if (!imu_state_.online) {
@@ -2739,12 +3065,26 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
       return 1;
     }
   }
+  if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+      config_version_ != cfg_ver) {
+    xSemaphoreGive(ctrl_mutex_);
+    STDIO::Printf<"拒绝启动: 等待期间收到 rl stop 或配置变更，请重试\r\n">();
+    return 1;
+  }
   last_fault_ = control::RlFault::kNone;
   controller_.Reset();
   bench_cmd_ = control::RlChassisCommand{vx, wz, dz, true};
   bench_end_ms_ = t0 + static_cast<std::uint32_t>(secs * 1000);
+  active_run_gen_ = gen;
   bench_override_active_ = true;
-  armed_.store(true, std::memory_order_release);
+  armed_.store(true, std::memory_order_seq_cst);
+  if (!stop_gen_.Matches(gen) || disarm_cleanup_req_.load(std::memory_order_seq_cst)) {
+    armed_.store(false, std::memory_order_seq_cst);
+    bench_override_active_ = false;
+    xSemaphoreGive(ctrl_mutex_);
+    STDIO::Printf<"拒绝启动: 提交期间收到 rl stop，已回滚\r\n">();
+    return 1;
+  }
   const auto active_model = controller_.Params().model_kind;
   xSemaphoreGive(ctrl_mutex_);
 
@@ -2753,7 +3093,7 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
 
   int rc = 0;
   int sub_ticks = 0;
-  while (armed_.load(std::memory_order_acquire)) {
+  while (armed_.load(std::memory_order_seq_cst)) {
     LibXR::Thread::Sleep(20);
     if (STDIO::read_ != nullptr && STDIO::read_->Size() > 0U) {
       while (STDIO::read_->Size() > 0U) {
@@ -2770,7 +3110,7 @@ int ChassisBalanceApp::CmdRunTimed(int argc, char** argv) {
     }
 
     ++sub_ticks;
-    if (sub_ticks < 10 && armed_.load(std::memory_order_acquire)) {
+    if (sub_ticks < 10 && armed_.load(std::memory_order_seq_cst)) {
       continue;
     }
     sub_ticks = 0;
@@ -2814,16 +3154,10 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
     return 0;
   }
   if (sub == "arm") {
+    PrepScope prep_guard(app->active_prep_count_);
     if (app->ctrl_mutex_ == nullptr ||
         xSemaphoreTake(app->ctrl_mutex_, pdMS_TO_TICKS(50)) != pdTRUE) {
       STDIO::Printf<"系统忙，RL 解锁失败\r\n">();
-      return 1;
-    }
-    if (app->armed_.load(std::memory_order_acquire) || app->bench_override_active_ ||
-        app->pending_timed_run_.load(std::memory_order_acquire) ||
-        app->disable_tracker_.Active()) {
-      xSemaphoreGive(app->ctrl_mutex_);
-      STDIO::Printf<"当前已处于解锁或停机确认态，如需重解锁请先执行 rl stop\r\n">();
       return 1;
     }
     if (app->disable_tracker_.StopIncomplete()) {
@@ -2831,12 +3165,19 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
       STDIO::Printf<"拒绝解锁: 上次停机未确认完成 (stop_incomplete=1)，请先执行 rl stop\r\n">();
       return 1;
     }
+    if (app->IsBusyForConfigMutationLocked()) {
+      xSemaphoreGive(app->ctrl_mutex_);
+      STDIO::Printf<"当前已处于解锁或停机确认态，如需重解锁请先执行 rl stop\r\n">();
+      return 1;
+    }
     if (!app->imu_state_.online) {
       xSemaphoreGive(app->ctrl_mutex_);
       STDIO::Printf<"拒绝解锁: BMI088 IMU 离线\r\n">();
       return 1;
     }
+    prep_guard.AcquireLocked();
     const std::uint32_t gen = app->stop_gen_.Capture();
+    const std::uint32_t cfg_ver = app->config_version_;
     xSemaphoreGive(app->ctrl_mutex_);
 
     app->RequestHipPing(true);
@@ -2847,11 +3188,19 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
       STDIO::Printf<"系统忙，RL 解锁失败\r\n">();
       return 1;
     }
-    if (!app->stop_gen_.Matches(gen) || app->disarm_cleanup_req_.load(std::memory_order_acquire) ||
-        app->armed_.load(std::memory_order_acquire) || app->bench_override_active_ ||
-        app->disable_tracker_.Active() || app->disable_tracker_.StopIncomplete()) {
+    if (!app->stop_gen_.Matches(gen) || app->disarm_cleanup_req_.load(std::memory_order_seq_cst) ||
+        app->config_version_ != cfg_ver || app->armed_.load(std::memory_order_seq_cst) ||
+        app->bench_override_active_ || app->pending_timed_run_.load(std::memory_order_seq_cst) ||
+        app->pending_hip_zero_capture_.load(std::memory_order_seq_cst) ||
+        app->disable_tracker_.Active() || app->disable_tracker_.StopIncomplete() ||
+        (app->active_prep_count_.load(std::memory_order_seq_cst) > 1U)) {
       xSemaphoreGive(app->ctrl_mutex_);
-      STDIO::Printf<"拒绝解锁: 等待期间收到 rl stop 或停机未确认，请先执行 rl stop\r\n">();
+      STDIO::Printf<"拒绝解锁: 等待期间收到 rl stop、停机未确认或配置已变更，请先执行 rl stop\r\n">();
+      return 1;
+    }
+    if (!app->imu_state_.online) {
+      xSemaphoreGive(app->ctrl_mutex_);
+      STDIO::Printf<"拒绝解锁: BMI088 IMU 离线\r\n">();
       return 1;
     }
     const std::uint32_t now_ms = static_cast<std::uint32_t>(LibXR::Timebase::GetMilliseconds());
@@ -2859,7 +3208,15 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
     app->bench_override_active_ = false;
     app->deadman_gate_.Latch(app->CurrentCmdSeq(now_ms), true);
     app->controller_.Reset();
-    app->armed_.store(true, std::memory_order_release);
+    app->active_run_gen_ = gen;
+    app->armed_.store(true, std::memory_order_seq_cst);
+    if (!app->stop_gen_.Matches(gen) || app->disarm_cleanup_req_.load(std::memory_order_seq_cst)) {
+      app->armed_.store(false, std::memory_order_seq_cst);
+      app->bench_override_active_ = false;
+      xSemaphoreGive(app->ctrl_mutex_);
+      STDIO::Printf<"拒绝解锁: 提交期间收到 rl stop，已回滚\r\n">();
+      return 1;
+    }
     xSemaphoreGive(app->ctrl_mutex_);
     STDIO::Printf<"RL 已解锁待命：按住 DS5 L1 使能平衡（左杆前后=vx，右杆左右=wz，R2/L2=高度），松开 L1 或 rl stop 立即零力矩\r\n">();
     return 0;
@@ -2887,9 +3244,9 @@ int ChassisBalanceApp::CliCommand(ChassisBalanceApp* app, int argc, char** argv)
       STDIO::Printf<"系统忙，IMU 校准失败\r\n">();
       return 1;
     }
-    if (app->armed_.load(std::memory_order_acquire)) {
+    if (app->IsBusyForConfigMutationLocked()) {
       xSemaphoreGive(app->ctrl_mutex_);
-      STDIO::Printf<"请先执行 rl stop 再校准 IMU\r\n">();
+      STDIO::Printf<"请先执行 rl stop 并等待停机确认后再校准 IMU\r\n">();
       return 1;
     }
     app->imu_recal_req_.store(true, std::memory_order_release);

@@ -476,3 +476,38 @@ TEST(RlChassisController, PublicValidateStateRejectsBoundariesAndNonFiniteBefore
   st_nan.up_in_body[1] = std::numeric_limits<float>::quiet_NaN();
   EXPECT_EQ(ctrl.ValidateState(st_nan, true), control::RlFault::kTiltExceeded);
 }
+
+TEST(RlChassisController, TiltSemanticsStrictInStartupAndRelaxedInActive) {
+  auto params = control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless);
+  params.start_min_up_z = 0.940f;
+  params.run_min_up_z = 0.800f;
+  control::RlChassisController ctrl(params);
+
+  auto st_0870 = MakeNominalState(params);
+  st_0870.up_in_body = {std::sqrt(1.0f - 0.870f * 0.870f), 0.0f, 0.870f};
+  EXPECT_EQ(ctrl.ValidateState(st_0870, true), control::RlFault::kTiltExceeded);
+  EXPECT_EQ(ctrl.ValidateState(st_0870, false), control::RlFault::kNone);
+
+  auto st_0799 = st_0870;
+  st_0799.up_in_body = {std::sqrt(1.0f - 0.799f * 0.799f), 0.0f, 0.799f};
+  EXPECT_EQ(ctrl.ValidateState(st_0799, false), control::RlFault::kTiltExceeded);
+}
+
+TEST(RlChassisController, ForceFaultLatchesExplicitCanTxFailed) {
+  const auto params = control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless);
+  control::RlChassisController ctrl(params);
+
+  ctrl.ForceFault(control::RlFault::kCanTxFailed);
+  EXPECT_EQ(ctrl.Mode(), control::RlMode::kFault);
+  EXPECT_EQ(ctrl.Fault(), control::RlFault::kCanTxFailed);
+  EXPECT_STREQ(control::RlFaultName(control::RlFault::kCanTxFailed), "CanTxFailed");
+
+  MockPolicy mock{};
+  const auto st = MakeNominalState(params);
+  const control::RlChassisCommand cmd{0.0f, 0.0f, 0.0f, true};
+  const auto out = ctrl.Step(st, cmd, &MockPolicy::Infer, &mock);
+  EXPECT_EQ(out.mode, control::RlMode::kFault);
+  EXPECT_EQ(out.fault, control::RlFault::kCanTxFailed);
+  for (float t : out.tau_hip) EXPECT_FLOAT_EQ(t, 0.0f);
+  for (float t : out.tau_wheel) EXPECT_FLOAT_EQ(t, 0.0f);
+}

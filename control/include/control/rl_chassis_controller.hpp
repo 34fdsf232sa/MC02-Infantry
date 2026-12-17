@@ -77,6 +77,7 @@ enum class RlFault : std::uint8_t {
   kJointLimitExceeded = 5,
   kInferenceFailed = 6,
   kStandupTimeout = 7,
+  kCanTxFailed = 8,
 };
 
 // 神经网络前向推理回调：输入长度为 obs_dim (145 或 125) 的连续观测，输出 6 维动作。
@@ -216,6 +217,7 @@ class RlChassisController {
       const RlChassisParams& params = PresetRlChassisParams(StandupMode::kRlUnifiedHeadless));
 
   void Reset();
+  void ForceFault(RlFault fault);
 
   // 仅允许在未使能/故障停机态切换参数或模式；若在运行态调用会先强制切回 Disabled。
   void SetParams(const RlChassisParams& params);
