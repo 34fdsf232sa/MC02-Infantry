@@ -7,6 +7,30 @@ set(LIBXR_DRIVER st)
 set(XROBOT_MODULES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Modules)
 # 使用仓库根目录锁定的子模块，而不是代码生成器默认的 Middlewares/Third_Party/LibXR
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/libxr ${CMAKE_BINARY_DIR}/libxr)
+
+# Apply the H7 DLC encoding fix to a build-local copy, not the pinned submodule.
+find_program(MC02_PATCH_EXECUTABLE patch REQUIRED)
+get_target_property(_xr_sources xr SOURCES)
+set(_xr_canfd_sources ${_xr_sources})
+list(FILTER _xr_canfd_sources INCLUDE REGEX "/driver/st/stm32_canfd\\.cpp$")
+list(LENGTH _xr_canfd_sources _xr_canfd_count)
+if(NOT _xr_canfd_count EQUAL 1)
+    message(FATAL_ERROR "Expected one LibXR STM32 FDCAN source")
+endif()
+list(GET _xr_canfd_sources 0 _xr_canfd_source)
+set(_xr_canfd_patch "${CMAKE_CURRENT_LIST_DIR}/libxr-h7-fdcan-dlc.patch")
+set(_xr_canfd_patched "${CMAKE_CURRENT_BINARY_DIR}/libxr/stm32_canfd_mc02.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${_xr_canfd_source}" "${_xr_canfd_patch}")
+execute_process(
+    COMMAND "${MC02_PATCH_EXECUTABLE}" --batch --forward --fuzz=0
+            --output "${_xr_canfd_patched}" "${_xr_canfd_source}" "${_xr_canfd_patch}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+list(REMOVE_ITEM _xr_sources "${_xr_canfd_source}")
+set_property(TARGET xr PROPERTY SOURCES ${_xr_sources})
+target_sources(xr PRIVATE "${_xr_canfd_patched}")
+
 target_link_libraries(xr
     PUBLIC stm32cubemx
 )

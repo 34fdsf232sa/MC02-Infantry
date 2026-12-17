@@ -33,10 +33,12 @@ if(MC02_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   add_executable(control_tests
     tests/test_five_bar_leg.cpp
     tests/test_mit_motor.cpp
+    tests/test_hip_can_scheduler.cpp
     tests/test_can_monitor.cpp
     tests/test_dji_and_bmi088.cpp
     tests/test_mahony_ahrs.cpp
     tests/test_rl_chassis_controller.cpp
+    tests/test_ds5_telemetry_protocol.cpp
   )
   target_include_directories(control_tests PRIVATE tests)
   target_link_libraries(control_tests PRIVATE control drivers GTest::gtest GTest::gtest_main)

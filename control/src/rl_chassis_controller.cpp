@@ -354,7 +354,6 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
   // 6. 500 Hz 内环关节目标角、阻抗参数与速度-力矩包络力矩计算
   const std::array<float, kRlNumHips> rl_q_des = ComputeHipTargets(last_action_);
   const float scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
-
   out.mode = mode_;
   out.fault = RlFault::kNone;
   out.soft_start_alpha = alpha;

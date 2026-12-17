@@ -73,6 +73,11 @@ cmake --build build/m7
   2. `rl diag 5`（手推检查四髋、双轮及 BMI088 极性）
   3. `rl scale 0.30` -> `rl mit imp` -> 架空调试确认安全后按 `rl arm` + DS5 `L1` 使能逐步上调 `scale` 至 `1.0`。
 
+### MC02 BSP 与诊断
+
+- 构建 `bsp/mc02` 前初始化 `third_party/libxr`，并确保 `arm-none-eabi` 工具链和 `patch` 可用。CMake 会把 STM32H7 FDCAN DLC 修复应用到构建目录内的源码副本，不修改 LibXR 子模块。
+- `rl status`、`rl ping`、`rl diag` 和旧 `0x02` 状态请求只读取已有反馈。Pico 链路仅镜像终端输出（`0x85`），终端命令输入仍走 USB CDC。
+
 ## 原 F4 代码中没有带过来的问题
 
 - `Get_Leg_Force` 用 J⁻¹ 求摆杆力，正确做法是 (Jᵀ)⁻¹。

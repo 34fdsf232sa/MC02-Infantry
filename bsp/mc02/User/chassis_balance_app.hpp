@@ -26,6 +26,7 @@
 #include "control/rl_chassis_controller.hpp"
 #include "drivers/bmi088_codec.hpp"
 #include "drivers/dji_motor.hpp"
+#include "drivers/hip_can_scheduler.hpp"
 #include "drivers/mit_motor.hpp"
 #include "ds5_remote/mc02_receiver.hpp"
 #include "rl_policy_runner.hpp"
@@ -49,6 +50,7 @@ struct ImuSnapshot {
   std::array<float, 3> acc_body{0.0f, 0.0f, 0.0f};
   std::array<float, 3> gyro_body{0.0f, 0.0f, 0.0f};
   std::array<float, 3> up_in_body{0.0f, 0.0f, 1.0f};
+  control::Quaternion quat{1.0f, 0.0f, 0.0f, 0.0f};
   control::EulerRpy rpy{};
 };
 
@@ -59,6 +61,8 @@ struct HipMotorFeedbackSlot {
   std::uint32_t rx_count = 0;
   std::uint8_t bus = 0;
   bool seen = false;
+  std::atomic<bool> bus_known{false};
+  std::atomic<std::uint8_t> known_bus{0};
 };
 
 struct WheelMotorFeedbackSlot {
@@ -81,6 +85,15 @@ struct TelemetrySnapshot {
   bool motors_hw_enabled = false;
 };
 
+struct Ds5FeedbackHint {
+  std::uint8_t r = 0;
+  std::uint8_t g = 180;
+  std::uint8_t b = 255;
+  std::uint8_t rumble_weak = 0;
+  std::uint8_t rumble_strong = 0;
+  std::uint8_t fault_code = 0;
+};
+
 class ChassisBalanceApp {
  public:
   static constexpr std::size_t kCanBusCount = 3;
@@ -97,6 +110,16 @@ class ChassisBalanceApp {
   // 供 selftest 等偶发命令借用 SPI2 总线，避免与 500 Hz BMI088 轮询冲突
   bool AcquireSpi2(std::uint32_t timeout_ms = 50);
   void ReleaseSpi2(bool request_reinit = false);
+  bool IsArmed() const { return armed_.load(std::memory_order_acquire); }
+
+  // Pico 2 W <-> Android 50 Hz 遥测打包、非阻塞校准/控制指令处理与异步 ACK 轮询
+  std::array<std::uint8_t, sizeof(ds5_telemetry_frame_t)> BuildTelemetryFrame(
+      std::uint8_t seq, const ds5_remote::RemoteState& ds5_state, std::uint32_t now_ms) const;
+  bool HandleAppCommand(const ds5_app_cmd_frame_t& cmd, std::uint32_t now_ms,
+                        std::array<std::uint8_t, sizeof(ds5_ack_frame_t)>& ack_out);
+  bool PollAsyncAck(std::uint32_t now_ms,
+                    std::array<std::uint8_t, sizeof(ds5_ack_frame_t)>& ack_out);
+  Ds5FeedbackHint GetDs5FeedbackHint(const ds5_remote::RemoteState& ds5_state) const;
 
   static int CliCommand(ChassisBalanceApp* app, int argc, char** argv);
 
@@ -114,12 +137,17 @@ class ChassisBalanceApp {
                        std::uint8_t& bus, std::uint32_t& count) const;
   bool ReadWheelSnapshot(std::size_t idx, drivers::DjiFeedback& out, std::uint32_t& last_ms,
                          std::uint8_t& bus, std::uint32_t& count) const;
+  std::uint32_t CollectOnlineMotorMask(std::uint32_t now_ms) const;
   std::size_t DefaultHipBus() const;
   std::size_t DefaultWheelBus() const;
-  void SendZeroGainHipPing(bool broadcast_unknown_buses);
-  void SendEnableAllHips();
-  void SendDisableAllMotors();
-  void SendZeroWheelCurrents();
+  void RequestHipPing(bool broadcast_unknown_buses);
+  std::uint8_t PickScheduledHipMask(std::uint8_t candidate_mask,
+                                    std::array<std::size_t, control::kRlNumHips>& buses_out);
+  void StartPacedDisable();
+  bool StepPacedDisable();
+  bool StepPacedEnable();
+  std::uint8_t StepPacedHipPing(std::uint8_t candidate_hip_mask, bool broadcast_unknown_buses);
+  void SendZeroWheelCurrents(bool send_fallback_if_unseen = true);
   void SendActiveControl(const control::RlChassisOutput& out);
 
   TelemetrySnapshot CopyTelemetry() const;
@@ -175,6 +203,7 @@ class ChassisBalanceApp {
 
   std::array<HipMotorFeedbackSlot, control::kRlNumHips> hip_slots_{};
   std::array<WheelMotorFeedbackSlot, control::kRlNumWheels> wheel_slots_{};
+  std::array<std::atomic<bool>, kCanBusCount> bus_rx_seen_{};
 
   ImuSnapshot imu_state_{};
   TelemetrySnapshot telemetry_{};
@@ -183,8 +212,12 @@ class ChassisBalanceApp {
   std::uint32_t bench_end_ms_ = 0;
   control::RlChassisCommand bench_cmd_{};
 
+  drivers::HipCanScheduler hip_tx_scheduler_{};
   std::uint32_t warmup_ticks_remaining_ = 0;
   std::uint32_t idle_ping_div_ = 0;
+  std::uint8_t enable_hip_mask_ = 0U;
+  std::uint8_t disable_passes_left_ = 0U;
+  std::uint8_t disable_hip_mask_ = 0U;
   bool motors_hw_enabled_ = false;
 
   std::atomic<bool> started_{false};
@@ -192,6 +225,30 @@ class ChassisBalanceApp {
   std::atomic<bool> disarm_cleanup_req_{false};
   std::atomic<bool> imu_reinit_req_{false};
   std::atomic<bool> imu_recal_req_{false};
+
+  std::atomic<std::uint32_t> ping_req_seq_{0};
+  std::atomic<std::uint32_t> ping_bcast_seq_{0};
+  std::uint32_t last_ping_req_seq_ = 0U;
+  std::uint32_t last_ping_bcast_seq_ = 0U;
+  std::uint8_t pending_ping_mask_ = 0U;
+  bool pending_ping_broadcast_ = false;
+
+  // 非阻塞 App 异步校准命令跟踪（避免在 2 ms Timer 线程中 Sleep 等待 SPI/CAN）
+  std::atomic<bool> async_imu_ack_waiting_{false};
+  std::uint8_t async_imu_seq_ = 0;
+  std::uint8_t async_imu_cmd_id_ = 0;
+  std::atomic<bool> async_imu_ack_ready_{false};
+  std::array<std::uint8_t, sizeof(ds5_ack_frame_t)> async_imu_ack_bytes_{};
+
+  bool pending_hip_zero_capture_ = false;
+  std::uint8_t pending_hip_zero_seq_ = 0;
+  std::uint32_t pending_hip_zero_deadline_ms_ = 0;
+
+  bool pending_timed_run_ = false;
+  std::uint8_t pending_timed_run_seq_ = 0U;
+  std::uint32_t pending_timed_run_deadline_ms_ = 0U;
+  int pending_timed_run_dur_ms_ = 0;
+  control::RlChassisCommand pending_timed_run_cmd_{};
 };
 
 }  // namespace mc02_rl

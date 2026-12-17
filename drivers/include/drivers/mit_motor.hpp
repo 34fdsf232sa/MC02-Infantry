@@ -68,4 +68,11 @@ CanPayload EncodeCommand(const MitCommand& cmd, const MitRange& range);
 // 这里不做电机 ID 过滤：共用反馈 ID 的多个电机由调用方按 motor_id 分发。
 bool DecodeFeedback(const CanPayload& data, const MitRange& range, MitFeedback& out);
 
+// 小米铁蛋关节在空闲/待机时会在共享反馈 ID 0x006 上以 ~1Hz 广播心跳/签名帧：
+//   {motor_id, 0xFE, 0x01, 0x00, 0x4C, 0x59, 0x4A, 0xEF}
+// 该帧不是 MIT 运控反馈（若误解码会得到 position=+12.305 rad, velocity=-44.8 rad/s, mos_temp=74°C）。
+inline constexpr bool IsXiaomiHeartbeatFrame(const CanPayload& data) {
+  return data[1] == 0xFEU && data[2] == 0x01U && data[3] == 0x00U && data[7] == 0xEFU;
+}
+
 }  // namespace drivers
