@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -21,83 +20,130 @@ inline constexpr std::uint8_t kAllCanBusesMask = 0x07U;
 inline std::uint8_t ResolveHipPingBusMask(
     std::size_t hip_idx, const std::array<bool, kHipSchedulerMaxHips>& hip_bus_known,
     const std::array<std::uint8_t, kHipSchedulerMaxHips>& hip_known_bus,
-    const std::array<bool, kHipSchedulerMaxBuses>& bus_rx_seen, bool broadcast_unknown_buses) {
+    const std::array<bool, kHipSchedulerMaxBuses>& bus_rx_seen, bool broadcast_unknown_buses,
+    std::uint8_t allowed_bus_mask = kAllCanBusesMask) {
+  allowed_bus_mask = static_cast<std::uint8_t>(allowed_bus_mask & kAllCanBusesMask);
+  if (allowed_bus_mask == 0U) {
+    return 0U;
+  }
   if (hip_idx >= kHipSchedulerMaxHips) {
     return 0U;
   }
-  if (hip_bus_known[hip_idx] && hip_known_bus[hip_idx] < kHipSchedulerMaxBuses) {
+  if (hip_bus_known[hip_idx] && hip_known_bus[hip_idx] < kHipSchedulerMaxBuses &&
+      (allowed_bus_mask & static_cast<std::uint8_t>(1U << hip_known_bus[hip_idx])) != 0U) {
     return static_cast<std::uint8_t>(1U << hip_known_bus[hip_idx]);
   }
 
-  bool any_hip_known = false;
-  std::uint8_t first_hip_bus = 0U;
+  std::uint8_t known_hip_bus_mask = 0U;
   for (std::size_t k = 0; k < kHipSchedulerMaxHips; ++k) {
-    if (hip_bus_known[k] && hip_known_bus[k] < kHipSchedulerMaxBuses) {
-      any_hip_known = true;
-      first_hip_bus = hip_known_bus[k];
-      break;
+    if (hip_bus_known[k] && hip_known_bus[k] < kHipSchedulerMaxBuses &&
+        (allowed_bus_mask & static_cast<std::uint8_t>(1U << hip_known_bus[k])) != 0U) {
+      known_hip_bus_mask = static_cast<std::uint8_t>(
+          known_hip_bus_mask | static_cast<std::uint8_t>(1U << hip_known_bus[k]));
     }
   }
 
   if (!broadcast_unknown_buses) {
-    return static_cast<std::uint8_t>(1U << first_hip_bus);
+    if (known_hip_bus_mask != 0U) return known_hip_bus_mask;
+    return static_cast<std::uint8_t>(allowed_bus_mask & static_cast<std::uint8_t>(-allowed_bus_mask));
   }
-  if (!any_hip_known) {
-    return kAllCanBusesMask;
+  if (known_hip_bus_mask == 0U) {
+    return allowed_bus_mask;
   }
 
   std::uint8_t live_rx_mask = 0U;
   for (std::size_t b = 0; b < kHipSchedulerMaxBuses; ++b) {
-    if (bus_rx_seen[b]) {
+    if (bus_rx_seen[b] && (allowed_bus_mask & static_cast<std::uint8_t>(1U << b)) != 0U) {
       live_rx_mask = static_cast<std::uint8_t>(live_rx_mask | static_cast<std::uint8_t>(1U << b));
     }
   }
-  return static_cast<std::uint8_t>((1U << first_hip_bus) | live_rx_mask);
+  return static_cast<std::uint8_t>((known_hip_bus_mask | live_rx_mask) & allowed_bus_mask);
 }
 
-// 小米铁蛋关节电机 CAN 节拍调度器（按物理总线互斥，LRU 公平轮转）：
+// 小米铁蛋关节电机 CAN 节拍调度器（按物理总线互斥，有界重试轮转）：
 //   所有小米关节共用标准反馈帧 ID 0x006（仅靠 data[0]&0x0F 区分电机 ID），而 MC02 控制帧
-//   ID (0x002..0x005) 仲裁优先级严格高于 0x006。若同一周期内对同一总线上多台小米电机连发，
-//   主机占线结束瞬间多台电机会同时在 0x006 上发送并直接在数据域 data[0] 碰撞报 Bit1 Error。
-//   本调度器保证同一物理总线上每个控制周期最多只发出 1 帧小米控制/查询帧。
+//   ID (0x002..0x005) 仲裁优先级严格高于 0x006。对同一总线上多台电机连发可能使反馈等待仲裁，
+//   多台电机若同时发送 0x006 且数据不同，会在数据域发生位错误。
+//   空闲查询用 SelectForTick + CommitAccepted，按实际入队结果轮转。
+//   间隔以入队时间为准，底层队列积压时仍可能在恢复后连续发送。
 class HipCanScheduler {
  public:
-  void Reset() {
-    last_tx_seq_.fill(0U);
-    tx_epoch_ = 0U;
-  }
+  using BusMasks = std::array<std::uint8_t, kHipSchedulerMaxHips>;
 
-  // 根据各电机本拍计划占用的总线 bitmask，按最久未发 (LRU) 顺序选出互不冲突的子集，
-  // 返回待发送的 hip 掩码 (bit0..3)。
-  std::uint8_t PickForTick(const std::array<std::uint8_t, kHipSchedulerMaxHips>& bus_masks) {
-    std::array<std::size_t, kHipSchedulerMaxHips> order{0U, 1U, 2U, 3U};
-    std::sort(order.begin(), order.end(), [this](std::size_t a, std::size_t b) {
-      const std::int32_t diff =
-          static_cast<std::int32_t>(last_tx_seq_[a] - last_tx_seq_[b]);
-      if (diff != 0) {
-        return diff < 0;
-      }
-      return a < b;
-    });
+  void Reset() { *this = HipCanScheduler{}; }
 
-    ++tx_epoch_;
+  // Selection alone never advances the rotation. Zero masks are ineligible.
+  std::uint8_t SelectForTick(const BusMasks& bus_masks) const {
     std::uint8_t used_buses = 0U;
     std::uint8_t picked_mask = 0U;
-    for (std::size_t idx : order) {
+    for (std::size_t idx : order_) {
       const std::uint8_t bm = static_cast<std::uint8_t>(bus_masks[idx] & kAllCanBusesMask);
       if (bm == 0U || (used_buses & bm) != 0U) {
         continue;
       }
       picked_mask = static_cast<std::uint8_t>(picked_mask | static_cast<std::uint8_t>(1U << idx));
       used_buses = static_cast<std::uint8_t>(used_buses | bm);
-      last_tx_seq_[idx] = tx_epoch_;
     }
     return picked_mask;
   }
 
+  // Call once per batch, including total failure. Both arguments are hip masks.
+  // First failure keeps priority. A second failure yields to the rest of the
+  // rotation, bounding the wait to two attempts per continuously eligible peer.
+  void CommitAccepted(std::uint8_t attempted, std::uint8_t accepted) {
+    accepted &= attempted;
+    const auto failed = static_cast<std::uint8_t>(attempted & ~accepted);
+    const auto deferred = static_cast<std::uint8_t>(failed & retry_mask_);
+    const auto rotate = static_cast<std::uint8_t>(accepted | deferred);
+    retry_mask_ = static_cast<std::uint8_t>((retry_mask_ & ~attempted) | (failed & ~deferred));
+
+    const auto previous = order_;
+    std::size_t next = 0;
+    for (std::size_t idx : previous) {
+      if ((rotate & (1U << idx)) == 0U) {
+        order_[next++] = idx;
+      }
+    }
+    // Simultaneous sends retain the original hip-index tie break.
+    for (std::size_t idx = 0; idx < kHipSchedulerMaxHips; ++idx) {
+      if ((rotate & (1U << idx)) != 0U) {
+        order_[next++] = idx;
+      }
+    }
+  }
+
+  // Compatibility for callers that rotate on every pick (including stop retries).
+  std::uint8_t PickForTick(const BusMasks& bus_masks) {
+    const auto picked = SelectForTick(bus_masks);
+    CommitAccepted(picked, picked);
+    return picked;
+  }
+
+  // Use the same monotonic uint32 millisecond clock for both calls. Mask each
+  // idle candidate before selection. Missed intervals never accumulate credit.
+  std::uint8_t ReadyIdleBuses(std::uint32_t now_ms, std::uint32_t spacing_ms) const {
+    std::uint8_t ready = kAllCanBusesMask;
+    for (std::size_t bus = 0; bus < kHipSchedulerMaxBuses; ++bus) {
+      const auto bit = static_cast<std::uint8_t>(1U << bus);
+      if ((idle_seen_ & bit) != 0U && now_ms - last_idle_ms_[bus] < spacing_ms) {
+        ready &= static_cast<std::uint8_t>(~bit);
+      }
+    }
+    return ready;
+  }
+
+  // Record each successful bus separately, including partial broadcasts.
+  void RecordIdleEnqueue(std::size_t bus, std::uint32_t now_ms) {
+    if (bus >= kHipSchedulerMaxBuses) return;
+    last_idle_ms_[bus] = now_ms;
+    idle_seen_ = static_cast<std::uint8_t>(idle_seen_ | (1U << bus));
+  }
+
  private:
-  std::array<std::uint32_t, kHipSchedulerMaxHips> last_tx_seq_{0U, 0U, 0U, 0U};
-  std::uint32_t tx_epoch_{0U};
+  std::array<std::size_t, kHipSchedulerMaxHips> order_{0U, 1U, 2U, 3U};
+  std::uint8_t retry_mask_ = 0U;
+  std::array<std::uint32_t, kHipSchedulerMaxBuses> last_idle_ms_{};
+  std::uint8_t idle_seen_ = 0U;
 };
 
 }  // namespace drivers

@@ -52,6 +52,9 @@ struct CanBusCtx {
 CanBusCtx g_can_ctx[kCanBuses] = {{0}, {1}, {2}};
 
 void OnCanFrame(bool /*in_isr*/, CanBusCtx* ctx, const LibXR::CAN::ClassicPack& p) {
+  if (p.type != LibXR::CAN::Type::STANDARD && p.type != LibXR::CAN::Type::EXTENDED) {
+    return;
+  }
   const bool ext = (p.type == LibXR::CAN::Type::EXTENDED);
   const std::uint8_t dlc = p.dlc <= 8 ? p.dlc : 8;
   const std::uint32_t now_ms =
@@ -86,11 +89,11 @@ int CanCommand(int* /*ctx*/, int argc, char** argv) {
   FDCAN_HandleTypeDef* const handles[kCanBuses] = {&hfdcan1, &hfdcan2, &hfdcan3};
   if (argc >= 2 && std::strcmp(argv[1], "clear") == 0) {
     for (std::size_t bus = 0; bus < kCanBuses; ++bus) {
-      HAL_FDCAN_AbortTxRequest(handles[bus], 0xFFFFFFFFu);
+      // Statistics reset must never cancel pending stop frames.
       g_mi_seen_mask[bus] = 0;
     }
     g_can_monitor.Reset();
-    STDIO::Printf<"CAN 统计已清零（挂起发送已取消）\r\n">();
+    STDIO::Printf<"CAN 统计已清零，保留挂起发送\r\n">();
     return 0;
   }
   if (argc >= 2 && std::strcmp(argv[1], "stat") != 0) {
@@ -153,6 +156,24 @@ struct Send0Context {
   LibXR::CAN* can[3];
 };
 
+template <int (*Command)(Send0Context*, int, char**)>
+int RunCanCommand(Send0Context* ctx, int argc, char** argv) {
+  // Bench routines have no per-tick chassis guards. Permit only non-driving
+  // operations in deployment firmware, even when the chassis is disarmed.
+  if (argc < 1 || !mc02_rl::NonDrivingDiagnostic(argv[0], argc > 1 ? argv[1] : "",
+                                                argc > 2 ? argv[2] : "")) {
+    LibXR::STDIO::Printf<"部署固件禁止直接驱动电机，请使用受保护的底盘控制入口\r\n">();
+    return 1;
+  }
+  if (!g_chassis_balance.ClaimExternalCan()) {
+    LibXR::STDIO::Printf<"底盘正在运行或停机中，请松开 L1 后重试\r\n">();
+    return 1;
+  }
+  const int result = Command(ctx, argc, argv);
+  g_chassis_balance.ReleaseExternalCan();
+  return result;
+}
+
 // send0 [1|2|3]：往指定 FDCAN 发一帧 0x200 全零（零电流），缺省为 1
 int Send0Command(Send0Context* ctx, int argc, char** argv) {
   using LibXR::STDIO;
@@ -182,15 +203,14 @@ int Send0Command(Send0Context* ctx, int argc, char** argv) {
 
 bool SendDji200(LibXR::CAN* can, int16_t cur, int esc_id = 2) {
   LibXR::CAN::ClassicPack pack{};
-  pack.id = 0x200;
+  const std::uint32_t tx_id = drivers::DjiTxIdForEsc(static_cast<std::uint8_t>(esc_id));
+  if (tx_id == 0u || can == nullptr) {
+    return false;
+  }
+  pack.id = tx_id;
   pack.type = LibXR::CAN::Type::STANDARD;
   pack.dlc = 8;
-  for (auto& byte : pack.data) {
-    byte = 0;
-  }
-  const int slot = (esc_id - 1) * 2;
-  pack.data[slot] = static_cast<uint8_t>(static_cast<uint16_t>(cur) >> 8);
-  pack.data[slot + 1] = static_cast<uint8_t>(static_cast<uint16_t>(cur) & 0xFF);
+  pack.data = drivers::EncodeDjiSingleCurrentFrame(static_cast<std::uint8_t>(esc_id), cur);
   return can->AddMessage(pack) == LibXR::ErrorCode::OK;
 }
 
@@ -274,18 +294,18 @@ int M3508Command(Send0Context* ctx, int argc, char** argv) {
   return DjiRun(ctx, cur, ms, esc_id);
 }
 
-// m2006 <电调ID 1..4> <电流> <毫秒>：C610 + M2006，电调 ID 必须显式给出，
+// m2006 <电调ID 1..8> <电流> <毫秒>：C610 + M2006，推荐使用 ID 5 (0x205/0x1FF)，
 // 限幅 |电流|<=600、时间<=2000ms。
 int M2006Command(Send0Context* ctx, int argc, char** argv) {
   using LibXR::STDIO;
   if (argc < 4) {
-    STDIO::Printf<"用法: m2006 <电调ID 1..4> <电流 -600..600> <时间ms 1..2000>\r\n">();
+    STDIO::Printf<"用法: m2006 <电调ID 1..8> <电流 -600..600> <时间ms 1..2000>\r\n">();
     return 1;
   }
   int esc_id = std::atoi(argv[1]);
   int cur = std::atoi(argv[2]);
   int ms = std::atoi(argv[3]);
-  if (esc_id < 1 || esc_id > 4 || cur < -600 || cur > 600 || ms < 1 || ms > 2000) {
+  if (esc_id < 1 || esc_id > 8 || cur < -600 || cur > 600 || ms < 1 || ms > 2000) {
     STDIO::Printf<"参数越界\r\n">();
     return 1;
   }
@@ -1025,8 +1045,10 @@ int ChassisTestCommand(Send0Context* ctx, int argc, char** argv) {
   const drivers::MitCommand zero;
   const drivers::CanPayload zp = drivers::EncodeCommand(zero, kRange);
   const int center = (zp[0] << 8) | zp[1];
-  const std::size_t bus = PickCanBus(0x006);
-  LibXR::CAN* can = ctx->can[bus];
+  const std::size_t hip_bus = PickCanBus(0x006);
+  LibXR::CAN* hip_can = ctx->can[hip_bus];
+  const std::size_t wheel_bus = PickCanBus(0x202);
+  LibXR::CAN* wheel_can = ctx->can[wheel_bus];
 
   struct J {
     int id;
@@ -1066,12 +1088,12 @@ int ChassisTestCommand(Send0Context* ctx, int argc, char** argv) {
     pack.data[3] = static_cast<uint8_t>(static_cast<uint16_t>(c2) & 0xFF);
     pack.data[6] = static_cast<uint8_t>(static_cast<uint16_t>(c4) >> 8);
     pack.data[7] = static_cast<uint8_t>(static_cast<uint16_t>(c4) & 0xFF);
-    can->AddMessage(pack);
+    wheel_can->AddMessage(pack);
   };
   auto read_wheels = [&](uint32_t now) {
-    for (std::size_t i = 0; i < g_can_monitor.Used(bus); ++i) {
+    for (std::size_t i = 0; i < g_can_monitor.Used(wheel_bus); ++i) {
       drivers::CanFrameRecord r;
-      if (!g_can_monitor.Snapshot(bus, i, r) || r.extended) continue;
+      if (!g_can_monitor.Snapshot(wheel_bus, i, r) || r.extended) continue;
       for (int idx = 0; idx < 2; ++idx) {
         if (r.id != static_cast<uint32_t>(0x200 + w[idx].id)) continue;
         if (r.count != w[idx].last_count) {
@@ -1094,11 +1116,11 @@ int ChassisTestCommand(Send0Context* ctx, int argc, char** argv) {
     drivers::CanPayload d = drivers::EncodeCommand(c, kRange);
     d[0] = static_cast<std::uint8_t>(pos_raw >> 8);
     d[1] = static_cast<std::uint8_t>(pos_raw & 0xFF);
-    SendStd(can, static_cast<uint32_t>(mo.id), d);
+    SendStd(hip_can, static_cast<uint32_t>(mo.id), d);
     LibXR::Thread::Sleep(2);
-    for (std::size_t i = 0; i < g_can_monitor.Used(bus); ++i) {
+    for (std::size_t i = 0; i < g_can_monitor.Used(hip_bus); ++i) {
       drivers::CanFrameRecord r;
-      if (!g_can_monitor.Snapshot(bus, i, r) || r.extended || r.id != 0x006) continue;
+      if (!g_can_monitor.Snapshot(hip_bus, i, r) || r.extended || r.id != 0x006) continue;
       if ((r.data[0] & 0x0F) != mo.id || r.count == mo.last_count) continue;
       drivers::CanPayload raw_d{};
       for (int b = 0; b < 8; ++b) raw_d[b] = r.data[b];
@@ -1138,7 +1160,7 @@ int ChassisTestCommand(Send0Context* ctx, int argc, char** argv) {
   }
 
   for (int k = 0; k < 4; ++k) {
-    SendStd(can, static_cast<uint32_t>(j[k].id), drivers::kEnableFrame);
+    SendStd(hip_can, static_cast<uint32_t>(j[k].id), drivers::kEnableFrame);
     LibXR::Thread::Sleep(10);
   }
   const uint32_t t0 = static_cast<uint32_t>(LibXR::Timebase::GetMilliseconds());
@@ -1226,10 +1248,10 @@ int ChassisTestCommand(Send0Context* ctx, int argc, char** argv) {
   }
   for (int k = 0; k < 4; ++k) {
     for (int t = 0; t < 5; ++t) {
-      SendStd(can, static_cast<uint32_t>(j[k].id), zp);
+      SendStd(hip_can, static_cast<uint32_t>(j[k].id), zp);
       LibXR::Thread::Sleep(2);
     }
-    SendStd(can, static_cast<uint32_t>(j[k].id), drivers::kDisableFrame);
+    SendStd(hip_can, static_cast<uint32_t>(j[k].id), drivers::kDisableFrame);
     LibXR::Thread::Sleep(2);
   }
   STDIO::Printf<"结束: %s, W2最大|转速|=%d rpm, W4最大|转速|=%d rpm, 关节与轮电机已回零失能\r\n">(
@@ -1611,6 +1633,8 @@ struct Ds5Context {
   std::uint8_t tlm_seq = 0;
   bool has_pending_ack = false;
   std::array<std::uint8_t, sizeof(ds5_ack_frame_t)> pending_ack{};
+  bool has_stop_ack = false;
+  std::array<std::uint8_t, sizeof(ds5_ack_frame_t)> stop_ack{};
   bool led_override = false;
   std::uint8_t ov_r = 0;
   std::uint8_t ov_g = 180;
@@ -1632,15 +1656,16 @@ void Ds5PollTask(Ds5Context* ctx) {
 
   auto drain = [&](STM32UART* u, ds5_remote::Receiver& rcv, bool count_bytes) {
     if (!u) return;
-    while (true) {
-      const std::size_t avail = u->read_port_->Size();
-      if (avail == 0) break;
+    // Bound the batch so a continuous stream cannot postpone a validated stop.
+    std::size_t avail = u->read_port_->Size();
+    while (avail != 0) {
       std::uint8_t buf[64];
       const std::size_t n = avail < sizeof(buf) ? avail : sizeof(buf);
       static ReadOperation op_read_noblock;
       if (u->Read({buf, n}, op_read_noblock, false) != ErrorCode::OK) break;
       if (count_bytes) ctx->rx_bytes += static_cast<std::uint32_t>(n);
       rcv.FeedBytes(buf, n, now);
+      avail -= n;
     }
   };
 
@@ -1655,6 +1680,12 @@ void Ds5PollTask(Ds5Context* ctx) {
       taskEXIT_CRITICAL();
       ctx->active_name = "usart10";
     }
+  }
+
+  // 急停先于 CLI、异步启动和普通 ACK。串口忙时只重试 ACK，不重复执行停机。
+  ds5_app_cmd_frame_t stop{};
+  if (ctx->rx.PopEmergencyStop(stop)) {
+    ctx->has_stop_ack = g_chassis_balance.HandleAppCommand(stop, now, ctx->stop_ack);
   }
 
   // 0.5) CLI 输入仅接受 USB CDC；Terminal/STDIO 输出同时镜像到 USB CDC 与 Pico 2 W (0x85)
@@ -1686,13 +1717,22 @@ void Ds5PollTask(Ds5Context* ctx) {
   }
 
   // 1) 汇总异步校准完成 ACK 或执行下一条上行 0x02 App 指令（全程非阻塞）
-  if (!ctx->has_pending_ack) {
+  if (!ctx->has_stop_ack && !ctx->has_pending_ack) {
     if (g_chassis_balance.PollAsyncAck(now, ctx->pending_ack)) {
       ctx->has_pending_ack = true;
     } else {
       ds5_app_cmd_frame_t app_cmd{};
       if (ctx->rx.PopAppCommand(app_cmd)) {
-        if (g_chassis_balance.HandleAppCommand(app_cmd, now, ctx->pending_ack)) {
+        if (app_cmd.cmd_id == DS5_ACT_READ_HIP_DIAG) {
+          if (ctx->cli_tx_len == 0) {
+            ctx->cli_tx_len = g_chassis_balance.ReadHipDiagnostic(
+                app_cmd, now, ctx->pending_ack, ctx->cli_tx_buf);
+          } else {
+            ctx->pending_ack = ds5_remote::Receiver::EncodeAck(
+                app_cmd.seq, app_cmd.cmd_id, DS5_ACK_ERR_UNSUPPORTED);
+          }
+          ctx->has_pending_ack = true;
+        } else if (g_chassis_balance.HandleAppCommand(app_cmd, now, ctx->pending_ack)) {
           ctx->has_pending_ack = true;
         }
       }
@@ -1701,10 +1741,11 @@ void Ds5PollTask(Ds5Context* ctx) {
 
   // 2) 单拍最多发送一帧，严格保证不超过 LibXR 256B .axi_ram UART DMA 发送缓冲
   static WriteOperation op_write_noblock;
-  if (ctx->has_pending_ack) {
-    if (ctx->uart->Write({ctx->pending_ack.data(), ctx->pending_ack.size()}, op_write_noblock,
-                         false) == ErrorCode::OK) {
-      ctx->has_pending_ack = false;
+  if (ctx->has_stop_ack || ctx->has_pending_ack) {
+    auto& ack = ctx->has_stop_ack ? ctx->stop_ack : ctx->pending_ack;
+    if (ctx->uart->Write({ack.data(), ack.size()}, op_write_noblock, false) == ErrorCode::OK) {
+      if (ctx->has_stop_ack) ctx->has_stop_ack = false;
+      else ctx->has_pending_ack = false;
       ++ctx->tx_ack_frames;
     }
     return;
@@ -1993,44 +2034,44 @@ extern "C" void app_main(void) {
 
   static Send0Context send0_ctx{{&fdcan1, &fdcan2, &fdcan3}};
   static auto send0_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("send0", Send0Command, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("send0", RunCanCommand<Send0Command>, &send0_ctx);
   ramfs.Add(send0_cmd);
 
   static auto m3508_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("m3508", M3508Command, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("m3508", RunCanCommand<M3508Command>, &send0_ctx);
   ramfs.Add(m3508_cmd);
 
   static auto m2006_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("m2006", M2006Command, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("m2006", RunCanCommand<M2006Command>, &send0_ctx);
   ramfs.Add(m2006_cmd);
 
   static auto loader_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("loader", LoaderCommand, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("loader", RunCanCommand<LoaderCommand>, &send0_ctx);
   ramfs.Add(loader_cmd);
 
   static auto fric_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("fric", FricCommand, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("fric", RunCanCommand<FricCommand>, &send0_ctx);
   ramfs.Add(fric_cmd);
   static auto fricramp_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("fricramp", FricRampCommand, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("fricramp", RunCanCommand<FricRampCommand>, &send0_ctx);
   ramfs.Add(fricramp_cmd);
 
-  static auto dm_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("dm", DmCommand, &send0_ctx);
+  static auto dm_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("dm", RunCanCommand<DmCommand>, &send0_ctx);
   ramfs.Add(dm_cmd);
 
-  static auto mi_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("mi", MiCommand, &send0_ctx);
+  static auto mi_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("mi", RunCanCommand<MiCommand>, &send0_ctx);
   ramfs.Add(mi_cmd);
 
   static auto chassistest_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("chassistest", ChassisTestCommand, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("chassistest", RunCanCommand<ChassisTestCommand>, &send0_ctx);
   ramfs.Add(chassistest_cmd);
 
   static auto wheels_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("wheels", WheelsCommand, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("wheels", RunCanCommand<WheelsCommand>, &send0_ctx);
   ramfs.Add(wheels_cmd);
 
   static auto dmscan_cmd =
-      LibXR::RamFS::CreateCommand<Send0Context*>("dmscan", DmScanCommand, &send0_ctx);
+      LibXR::RamFS::CreateCommand<Send0Context*>("dmscan", RunCanCommand<DmScanCommand>, &send0_ctx);
   ramfs.Add(dmscan_cmd);
 
   static SelfTestContext selftest_ctx{&adc1_adc_channel_4, &adc1_adc_channel_19};
@@ -2038,7 +2079,7 @@ extern "C" void app_main(void) {
       LibXR::RamFS::CreateCommand<SelfTestContext*>("selftest", SelfTestCommand, &selftest_ctx);
   ramfs.Add(selftest_cmd);
 
-  static auto ht_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("ht", HtCommand, &send0_ctx);
+  static auto ht_cmd = LibXR::RamFS::CreateCommand<Send0Context*>("ht", RunCanCommand<HtCommand>, &send0_ctx);
   ramfs.Add(ht_cmd);
 
   static Ds5Context ds5_ctx{&uart7, &usart10, {&uart7, &usart10, &usart1, &usart2, &usart3}};

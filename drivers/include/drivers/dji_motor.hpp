@@ -16,6 +16,9 @@ inline constexpr std::uint32_t kDjiRxBaseId = 0x200u;    // 反馈帧 0x201..0x2
 
 inline constexpr std::int16_t kC620MaxCurrentCount = 16384;
 inline constexpr float kC620MaxCurrentAmp = 20.0f;
+inline constexpr std::int16_t kC610MaxCurrentCount = 10000;
+inline constexpr float kC610MaxCurrentAmp = 10.0f;
+inline constexpr std::uint8_t kM2006AuxEscId = 5u;
 
 // MC02-Infantry-RL 训练环境标定的轮端物理参数（M3508 + 15.8:1 行星减速箱，C620 ±20 A）：
 //   轮端堵转峰值力矩 = 4.1633 N·m（对应 20 A / 16384 counts）
@@ -31,10 +34,20 @@ struct DjiFeedback {
   std::uint8_t temperature_c = 0; // 电调/电机温度 (°C)
 };
 
+// 返回电调 ID (1..8) 对应的发送帧标准 ID：1..4 -> 0x200，5..8 -> 0x1FF，其余返回 0。
+std::uint32_t DjiTxIdForEsc(std::uint8_t esc_id);
+
+// 返回电调 ID (1..8) 在对应 8 字节发送帧中的槽位下标 (0..3)；非法 ID 返回 0xFF。
+std::size_t DjiSlotIndexForEsc(std::uint8_t esc_id);
+
 // 打包 4 路电调电流指令（0x200 对应 ID 1..4，0x1FF 对应 ID 5..8）。
 // 每路限幅到 [-max_count, +max_count]（默认 ±16384）。
 CanPayload EncodeDjiCurrentFrame(const std::array<std::int16_t, 4>& currents,
                                  std::int16_t max_count = kC620MaxCurrentCount);
+
+// 打包单路电调电流指令到对应组帧槽位，其余槽位填 0；非法 ID 返回全零帧。
+CanPayload EncodeDjiSingleCurrentFrame(std::uint8_t esc_id, std::int16_t current,
+                                       std::int16_t max_count = kC620MaxCurrentCount);
 
 // 解码 0x201..0x208 标准反馈帧；扩展帧或 ID 不在范围内返回 false，out 不变。
 bool DecodeDjiFeedback(std::uint32_t can_id, bool extended, const CanPayload& data,

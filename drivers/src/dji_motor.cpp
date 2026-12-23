@@ -16,6 +16,18 @@ std::int16_t ClampCount(int value, std::int16_t limit) {
 
 }  // namespace
 
+std::uint32_t DjiTxIdForEsc(std::uint8_t esc_id) {
+  if (esc_id >= 1u && esc_id <= 4u) return kDjiGroup1TxId;
+  if (esc_id >= 5u && esc_id <= 8u) return kDjiGroup2TxId;
+  return 0u;
+}
+
+std::size_t DjiSlotIndexForEsc(std::uint8_t esc_id) {
+  if (esc_id >= 1u && esc_id <= 4u) return static_cast<std::size_t>(esc_id - 1u);
+  if (esc_id >= 5u && esc_id <= 8u) return static_cast<std::size_t>(esc_id - 5u);
+  return 0xFFu;
+}
+
 CanPayload EncodeDjiCurrentFrame(const std::array<std::int16_t, 4>& currents,
                                  std::int16_t max_count) {
   const std::int16_t lim =
@@ -28,6 +40,16 @@ CanPayload EncodeDjiCurrentFrame(const std::array<std::int16_t, 4>& currents,
     out[2u * i + 1u] = static_cast<std::uint8_t>(u & 0xFFu);
   }
   return out;
+}
+
+CanPayload EncodeDjiSingleCurrentFrame(std::uint8_t esc_id, std::int16_t current,
+                                       std::int16_t max_count) {
+  std::array<std::int16_t, 4> currents{};
+  const std::size_t slot = DjiSlotIndexForEsc(esc_id);
+  if (slot < 4u) {
+    currents[slot] = current;
+  }
+  return EncodeDjiCurrentFrame(currents, max_count);
 }
 
 bool DecodeDjiFeedback(std::uint32_t can_id, bool extended, const CanPayload& data,
