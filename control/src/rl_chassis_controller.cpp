@@ -206,6 +206,14 @@ const char* RlFaultName(RlFault fault) {
       return "STANDUP_TIMEOUT";
     case RlFault::kCanTxFailed:
       return "CanTxFailed";
+    case RlFault::kStartSwing: return "START_SWING";
+    case RlFault::kStartFold: return "START_FOLD";
+    case RlFault::kStartAsymmetry: return "START_ASYMMETRY";
+    case RlFault::kStartMotion: return "START_MOTION";
+    case RlFault::kStartFeedback: return "START_FEEDBACK";
+    case RlFault::kHipFrameRejected: return "HIP_FRAME_REJECTED";
+    case RlFault::kControlGap: return "CONTROL_GAP";
+    case RlFault::kEmergencyStop: return "EMERGENCY_STOP";
   }
   return "UNKNOWN";
 }
@@ -222,6 +230,7 @@ RlChassisController::RlChassisController(const RlChassisParams& params) : params
 }
 
 void RlChassisController::Reset() {
+  stable_ticks_ = 0;
   mode_ = RlMode::kDisabled;
   fault_ = RlFault::kNone;
   history_initialized_ = false;
@@ -251,6 +260,7 @@ void RlChassisController::ForceFault(RlFault fault) {
                         IsHeadlessMode(params_.standup_mode);
   mode_ = RlMode::kFault;
   fault_ = fault;
+  stable_ticks_ = 0;
   history_initialized_ = false;
   decimation_counter_ = 0U;
   soft_start_counter_ = 0U;
@@ -366,26 +376,59 @@ RlFault RlChassisController::CheckSafety(const RlChassisState& state, bool stric
     }
   }
 
-  const float up_z = state.up_in_body[2];
-  const float min_up_z = strict_tilt ? params_.start_min_up_z : params_.run_min_up_z;
-  if (up_z < min_up_z) {
+  const float min_z = strict_tilt ? params_.start_min_up_z : params_.run_min_up_z;
+  if (!(min_z > 0.0f && min_z <= 1.0f && state.up_in_body[2] >= min_z)) {
     return RlFault::kTiltExceeded;
   }
-
   for (std::size_t i = 0; i < kRlNumHips; ++i) {
-    if (!std::isfinite(state.q_hip[i]) || !std::isfinite(state.dq_hip[i])) {
-      return RlFault::kJointLimitExceeded;
-    }
-    if (std::fabs(state.q_hip[i]) >= params_.hard_hip_angle_limit) {
+    if (!(std::fabs(state.q_hip[i]) < params_.hard_hip_angle_limit) ||
+        !std::isfinite(state.dq_hip[i])) return RlFault::kJointLimitExceeded;
+  }
+  for (std::size_t i : {0u, 2u}) {
+    const float diff = state.q_hip[i] - state.q_hip[i + 1];
+    if (!(diff > params_.hard_pair_diff_min && diff < params_.hard_pair_diff_max)) {
       return RlFault::kJointLimitExceeded;
     }
   }
-  for (std::size_t leg = 0; leg < 2; ++leg) {
-    const float diff = state.q_hip[2u * leg] - state.q_hip[2u * leg + 1u];
-    if (diff <= params_.hard_pair_diff_min || diff >= params_.hard_pair_diff_max) {
-      return RlFault::kJointLimitExceeded;
-    }
+  return RlFault::kNone;
+}
+
+bool RlChassisController::Quiet(const RlChassisState& state) {
+  for (float v : state.gyro_body) if (std::fabs(v) > StandupGuard::gyro_max) return false;
+  for (float v : state.dq_hip) if (std::fabs(v) > StandupGuard::hip_speed_max) return false;
+  for (float v : state.dq_wheel) if (std::fabs(v) > StandupGuard::wheel_speed_max) return false;
+  return true;
+}
+
+namespace {
+bool Standing(const RlChassisState& state, const RlChassisParams& p) {
+  if (!RlChassisController::Quiet(state) || state.up_in_body[2] < StandupGuard::upright_z) return false;
+  for (std::size_t i = 0; i < kRlNumHips; ++i) {
+    if (std::fabs(state.q_hip[i] - p.actor_nom_hips[i]) > StandupGuard::stand_error_max)
+      return false;
   }
+  return true;
+}
+}  // namespace
+
+RlFault RlChassisController::ValidateStart(const RlChassisState& state) const {
+  const auto hard = CheckSafety(state, true);
+  if (hard != RlFault::kNone) return hard;
+  const auto& q = state.q_hip;
+  for (std::size_t i : {0u, 2u}) {
+    const float front = q[i] - params_.nom_hips[i];
+    const float rear = q[i + 1] - params_.nom_hips[i + 1];
+    const float swing = (front + rear) * 0.5f;
+    const float fold = (rear - front) * 0.5f;
+    if (std::fabs(swing) > StandupGuard::swing_max) return RlFault::kStartSwing;
+    // LQR has a continuous trajectory. Direct walking requires near-stand.
+    if (fold < StandupGuard::fold_min || fold > StandupGuard::fold_max ||
+        (fold > StandupGuard::nominal_max && !IsLqrRoute(params_.standup_mode) &&
+         (params_.standup_mode == StandupMode::kLegacyDirect || fold < StandupGuard::crouch_min)))
+      return RlFault::kStartFold;
+  }
+  if (std::fabs(q[0] - q[2]) > StandupGuard::asymmetry_max ||
+      std::fabs(q[1] - q[3]) > StandupGuard::asymmetry_max) return RlFault::kStartAsymmetry;
   return RlFault::kNone;
 }
 
@@ -451,7 +494,14 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
 
   // 起身/软启动阶段执行较严格的倾角门限 (start_min_up_z)；进入 Active 后放宽至 run_min_up_z
   const bool strict_tilt = (mode_ == RlMode::kDisabled || mode_ == RlMode::kSoftStart);
-  const RlFault safety_fault = CheckSafety(state, strict_tilt);
+  RlFault safety_fault = mode_ == RlMode::kDisabled ? ValidateStart(state)
+                                                     : CheckSafety(state, strict_tilt);
+  if (safety_fault == RlFault::kNone && mode_ != RlMode::kActive &&
+      params_.model_kind != RlModelKind::kLegacy25D) {
+    const float elapsed = static_cast<float>(standup_ticks_) * params_.control_dt;
+    if (!(elapsed < params_.standup_timeout_s)) safety_fault = RlFault::kStandupTimeout;
+    stable_ticks_ = Standing(state, params_) ? stable_ticks_ + 1U : 0U;
+  }
   if (safety_fault != RlFault::kNone) {
     mode_ = RlMode::kFault;
     fault_ = safety_fault;
@@ -462,6 +512,8 @@ RlChassisOutput RlChassisController::Step(const RlChassisState& state,
   }
 
   if (params_.standup_mode == StandupMode::kLegacyDirect) {
+    if (mode_ != RlMode::kActive && params_.model_kind != RlModelKind::kLegacy25D)
+      return StepLegacyDirect(state, {0, 0, 0, true}, infer_fn, infer_ctx);
     return StepLegacyDirect(state, cmd, infer_fn, infer_ctx);
   }
   if (IsLqrRoute(params_.standup_mode)) {
@@ -480,7 +532,8 @@ RlChassisOutput RlChassisController::StepLegacyDirect(const RlChassisState& stat
     history_initialized_ = false;
     decimation_counter_ = 0;
     soft_start_counter_ = 0;
-    mode_ = (params_.soft_start_steps > 0u) ? RlMode::kSoftStart : RlMode::kActive;
+    mode_ = (params_.soft_start_steps || params_.model_kind != RlModelKind::kLegacy25D)
+                ? RlMode::kSoftStart : RlMode::kActive;
   }
 
   if (decimation_counter_ == 0u) {
@@ -508,8 +561,10 @@ RlChassisOutput RlChassisController::StepLegacyDirect(const RlChassisState& stat
   float alpha = 1.0f;
   if (mode_ == RlMode::kSoftStart) {
     ++soft_start_counter_;
+    ++standup_ticks_;
     if (soft_start_counter_ >= params_.soft_start_steps) {
-      mode_ = RlMode::kActive;
+      if (params_.model_kind == RlModelKind::kLegacy25D || StableSeconds() >= StandupGuard::dwell_s)
+        mode_ = RlMode::kActive;
       alpha = 1.0f;
     } else {
       alpha = static_cast<float>(soft_start_counter_) /
@@ -540,6 +595,9 @@ RlChassisOutput RlChassisController::StepLegacyDirect(const RlChassisState& stat
     const float tau_pd =
         ff + params_.hip_kp * (q_des - state.q_hip[i]) - params_.hip_kd * state.dq_hip[i];
 
+    out.terms.pd[i] = tau_pd - ff;
+    out.terms.bias[i] = ff;
+    out.terms.before_limit[i] = tau_pd;
     float env_cap = params_.model_hip_peak_torque;
     if (params_.model_hip_no_load_speed > 1e-3f) {
       if (params_.envelope_mode == RlEnvelopeMode::kDirectedCorner15) {
@@ -559,6 +617,8 @@ RlChassisOutput RlChassisController::StepLegacyDirect(const RlChassisState& stat
 
   for (std::size_t j = 0; j < kRlNumWheels; ++j) {
     const float a_w = last_action_[kRlNumHips + j];
+    out.terms.before_limit[4 + j] = a_w * (params_.envelope_mode == RlEnvelopeMode::kDirectedCorner15
+        ? params_.model_wheel_peak_torque : params_.model_wheel_cmd_scale);
     float tau_w = 0.0f;
     if (params_.envelope_mode == RlEnvelopeMode::kDirectedCorner15) {
       float factor = 1.0f;
@@ -601,7 +661,11 @@ RlChassisOutput RlChassisController::StepRlUnified(const RlChassisState& state,
 
   const float t = static_cast<float>(standup_ticks_) * params_.control_dt;
   RlChassisCommand eff_cmd = cmd;
-  if (t < params_.crouch_hold_cmd_s) {
+  if (mode_ == RlMode::kSoftStart && t >= params_.crouch_grace_s &&
+      decimation_counter_ == 0u && StableSeconds() >= StandupGuard::dwell_s) {
+    mode_ = RlMode::kActive;
+  }
+  if (mode_ != RlMode::kActive || t < params_.crouch_hold_cmd_s) {
     eff_cmd.vx = 0.0f;
     eff_cmd.wz = 0.0f;
     eff_cmd.dz = 0.0f;
@@ -651,12 +715,6 @@ RlChassisOutput RlChassisController::StepRlUnified(const RlChassisState& state,
   const float lift = 5.0f + 14.0f * Unit(u / 0.18f);
   const float release_blend = Unit(10.0f * s - 9.0f);
 
-  if (t >= params_.crouch_grace_s) {
-    mode_ = RlMode::kActive;
-  } else {
-    mode_ = RlMode::kSoftStart;
-  }
-
   out.mode = mode_;
   out.fault = RlFault::kNone;
   out.soft_start_alpha = s;
@@ -672,6 +730,9 @@ RlChassisOutput RlChassisController::StepRlUnified(const RlChassisState& state,
     const float tau_pd =
         bias + params_.hip_kp * (target[i] - state.q_hip[i]) - kd * state.dq_hip[i];
 
+    out.terms.pd[i] = tau_pd - bias;
+    out.terms.bias[i] = bias;
+    out.terms.before_limit[i] = tau_pd;
     out.q_hip_target[i] = target[i];
     out.tau_hip_ff[i] = Clamp(bias * scale, -max_tau, max_tau);
     out.tau_hip[i] = Clamp(tau_pd, -max_tau, max_tau) * scale;
@@ -691,6 +752,8 @@ RlChassisOutput RlChassisController::StepRlUnified(const RlChassisState& state,
     const float max_w = std::min(env_cap, params_.hw_wheel_torque_limit);
     const float raw_w =
         params_.model_wheel_cmd_scale * last_action_[kRlNumHips + j] + fade * assist;
+    out.terms.wheel_assist = fade * assist;
+    out.terms.before_limit[4 + j] = raw_w;
     out.tau_wheel[j] = Clamp(raw_w, -max_w, max_w) * scale;
   }
 
@@ -769,6 +832,9 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
       const float bias = params_.hip_ff[i] * dh_scale;
       const float tau_pd =
           bias + params_.hip_kp * (target[i] - state.q_hip[i]) - params_.hip_kd * state.dq_hip[i];
+      out.terms.pd[i] = tau_pd - bias;
+      out.terms.bias[i] = bias;
+      out.terms.before_limit[i] = tau_pd;
       out.q_hip_target[i] = target[i];
       out.tau_hip_ff[i] = Clamp(bias * scale, -max_tau, max_tau);
       out.tau_hip[i] = Clamp(tau_pd, -max_tau, max_tau) * scale;
@@ -779,6 +845,7 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
           params_.model_wheel_peak_torque *
           Unit(1.0f - std::fabs(Sanitize(state.dq_wheel[j])) / params_.model_wheel_no_load_speed);
       const float max_w = std::min(env_cap, params_.hw_wheel_torque_limit);
+      out.terms.before_limit[4 + j] = params_.model_wheel_cmd_scale * last_action_[kRlNumHips + j];
       out.tau_wheel[j] =
           Clamp(params_.model_wheel_cmd_scale * last_action_[kRlNumHips + j], -max_w, max_w) *
           scale;
@@ -814,14 +881,6 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
   }
 
   const float standup_elapsed_s = static_cast<float>(standup_ticks_) * params_.control_dt;
-  if (!in_blend_ && params_.standup_timeout_s > 0.0f &&
-      standup_elapsed_s > params_.standup_timeout_s) {
-    mode_ = RlMode::kFault;
-    fault_ = RlFault::kStandupTimeout;
-    out.mode = mode_;
-    out.fault = fault_;
-    return out;
-  }
 
   // 每 20 ms（50 Hz，mod10 == 0）推送观测历史；就绪后运行 ONNX/W8A16 并开启 0.20s 平滑交接
   if (mod10 == 0u) {
@@ -873,6 +932,8 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
                                           (params_.lqr_blend_s > 0.0f ? params_.lqr_blend_s : 0.20f))
                              : Unit(standup_elapsed_s /
                                     (params_.lqr_ramp_s > 0.0f ? params_.lqr_ramp_s : 1.15f));
+  for (std::size_t i = 0; i < kRlActionDim; ++i)
+    out.terms.before_limit[i] = static_cast<float>(cmd_tau[i]);
   std::array<double, kRlActionDim> applied_tau{};
   for (std::size_t i = 0; i < kRlNumHips; ++i) {
     out.q_hip_target[i] = static_cast<float>(lqr_out_.q_ref_hip[i]);
@@ -900,7 +961,8 @@ RlChassisOutput RlChassisController::StepLqrToRl(const RlChassisState& state,
   ++standup_ticks_;
   if (in_blend_) {
     blend_elapsed_ += params_.control_dt;
-    if (blend_elapsed_ >= params_.lqr_blend_s) {
+    if (blend_elapsed_ >= params_.lqr_blend_s && lqr_out_.ready_for_rl_walk &&
+        StableSeconds() >= StandupGuard::dwell_s) {
       in_blend_ = false;
       mode_ = RlMode::kActive;
       std::memcpy(obs_history_.data(), walk_history_.Obs().data(),

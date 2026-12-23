@@ -1,0 +1,6 @@
+PASS: DJI 0x200/0x1FF ID & slot encoding (incl. ID5 clamp +10000)
+PASS: ResolveHipPingBusMask exhaustive 2*8*16*4=1024 cases locked to 0x01
+SIM_30MIN: ticks=900001 hip_rx=[56251,56250,56250,56250] wheel_rx=[900001,900001] aux_id5_rx=900001
+ISOLATION: cross_bus_dropped=9000 (expected 9000) cross_bus_tx_err=0
+STOP_ZERO: stop_events=180 zero_200_tx=180 zero_1ff_tx=180
+ONLINE_DROPS=0

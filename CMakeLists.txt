@@ -34,6 +34,7 @@ if(MC02_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   find_package(GTest REQUIRED)
   add_executable(control_tests
     tests/test_five_bar_leg.cpp
+    tests/test_hip_floor.cpp
     tests/test_mit_motor.cpp
     tests/test_hip_can_scheduler.cpp
     tests/test_chassis_safety_gate.cpp
@@ -45,7 +46,7 @@ if(MC02_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
     tests/test_rl_chassis_controller.cpp
     tests/test_ds5_telemetry_protocol.cpp
   )
-  target_include_directories(control_tests PRIVATE tests)
+  target_include_directories(control_tests PRIVATE tests bsp/mc02/User)
   target_link_libraries(control_tests PRIVATE control drivers GTest::gtest GTest::gtest_main)
   include(GoogleTest)
   gtest_discover_tests(control_tests)

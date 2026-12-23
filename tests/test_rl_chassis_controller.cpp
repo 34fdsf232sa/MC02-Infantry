@@ -7,6 +7,7 @@
 
 #include "control/rl_chassis_controller.hpp"
 #include "control/w8a16_actor.hpp"
+#include "standup_monitor.hpp"
 
 namespace {
 
@@ -153,6 +154,67 @@ TEST(RlChassisController, HistoryInitializationFifoOrderAnd50HzDecimation) {
   }
   EXPECT_FLOAT_EQ(policy.last_obs[4u * 25u + 6u], 1.1f);
   EXPECT_FLOAT_EQ(policy.last_obs[4u * 25u + 19u], 0.2f);
+}
+
+TEST(RlChassisController, UnifiedHeadlessWarmupAndRestartPreserve145DHistoryAndCadence) {
+  const auto params =
+      control::PresetRlChassisParams(control::StandupMode::kRlUnifiedHeadless);
+  control::RlChassisController ctrl(params);
+  auto state = MakeNominalState(params);
+  MockPolicy policy{};
+  policy.next_action = {0.2f, -0.2f, 0.1f, -0.1f, 0.5f, -0.5f};
+  control::RlChassisCommand command{};
+
+  // The app keeps Step disabled throughout motor enable and feedback warmup.
+  for (int tick = 0; tick < 16; ++tick) {
+    const auto output = ctrl.Step(state, command, &MockPolicy::Infer, &policy);
+    EXPECT_EQ(output.mode, control::RlMode::kDisabled);
+    EXPECT_FALSE(output.policy_updated);
+    for (float torque : output.tau_hip) EXPECT_FLOAT_EQ(torque, 0.0f);
+    for (float torque : output.tau_wheel) EXPECT_FLOAT_EQ(torque, 0.0f);
+  }
+  EXPECT_EQ(policy.call_count, 0);
+
+  command = {0.6f, 0.8f, 0.04f, true};
+  for (int tick = 0; tick <= 20; ++tick) {
+    state.gyro_body[0] = static_cast<float>(tick) * 0.1f;
+    const auto output = ctrl.Step(state, command, &MockPolicy::Infer, &policy);
+    ASSERT_EQ(output.mode, control::RlMode::kSoftStart);
+    EXPECT_EQ(output.policy_updated, tick % 10 == 0);
+    EXPECT_EQ(policy.call_count, tick / 10 + 1);
+    ASSERT_EQ(policy.last_obs.size(), 145u);
+    if (tick == 10) {
+      for (std::size_t history = 0; history < 4; ++history) {
+        EXPECT_FLOAT_EQ(policy.last_obs[history * 29u], 0.0f);
+      }
+      EXPECT_FLOAT_EQ(policy.last_obs[4u * 29u], 0.25f);
+      EXPECT_FLOAT_EQ(policy.last_obs[4u * 29u + 23u], 0.2f);
+    }
+  }
+  EXPECT_EQ(ctrl.PolicyStepCount(), 3u);
+
+  command.enabled = false;
+  const auto stopped = ctrl.Step(state, command, &MockPolicy::Infer, &policy);
+  EXPECT_EQ(stopped.mode, control::RlMode::kDisabled);
+  EXPECT_EQ(policy.call_count, 3);
+  EXPECT_EQ(ctrl.PolicyStepCount(), 0u);
+
+  command.enabled = true;
+  const auto restarted = ctrl.Step(state, command, &MockPolicy::Infer, &policy);
+  ASSERT_EQ(restarted.mode, control::RlMode::kSoftStart);
+  EXPECT_TRUE(restarted.policy_updated);
+  EXPECT_EQ(policy.call_count, 4);
+  ASSERT_EQ(policy.last_obs.size(), 145u);
+  for (std::size_t history = 0; history < 5; ++history) {
+    EXPECT_FLOAT_EQ(policy.last_obs[history * 29u], 0.5f);
+    // Startup command hold and previous actions restart with fresh history.
+    for (std::size_t channel = 6; channel <= 8; ++channel) {
+      EXPECT_FLOAT_EQ(policy.last_obs[history * 29u + channel], 0.0f);
+    }
+    for (std::size_t action = 0; action < 6; ++action) {
+      EXPECT_FLOAT_EQ(policy.last_obs[history * 29u + 23u + action], 0.0f);
+    }
+  }
 }
 
 TEST(RlChassisController, AsymmetricPairDifferentialClampAndTorqueSpeedEnvelope) {
@@ -510,4 +572,257 @@ TEST(RlChassisController, ForceFaultLatchesExplicitCanTxFailed) {
   EXPECT_EQ(out.fault, control::RlFault::kCanTxFailed);
   for (float t : out.tau_hip) EXPECT_FLOAT_EQ(t, 0.0f);
   for (float t : out.tau_wheel) EXPECT_FLOAT_EQ(t, 0.0f);
+}
+
+namespace {
+using control::RlFault;
+using control::RlMode;
+using control::StandupMode;
+constexpr control::RlChassisCommand kEnabled{0, 0, 0, true};
+void ExpectStopped(const control::RlChassisOutput& out, RlFault reason) {
+  EXPECT_EQ(out.mode, RlMode::kFault);
+  EXPECT_EQ(out.fault, reason);
+  EXPECT_FALSE(out.policy_updated);
+  for (float v : out.tau_hip) EXPECT_EQ(v, 0);
+  for (float v : out.tau_hip_ff) EXPECT_EQ(v, 0);
+  for (float v : out.tau_wheel) EXPECT_EQ(v, 0);
+  EXPECT_EQ(out.hip_kp, 0);
+  EXPECT_EQ(out.hip_kd, 0);
+}
+}  // namespace
+
+TEST(StandGuard, IncidentCannotReachInferenceEvenIfAngleGuardIsWider) {
+  for (auto route : {StandupMode::kRlUnifiedHeadless, StandupMode::kRlUnifiedFull,
+                     StandupMode::kLqrHeadless, StandupMode::kLqrToRlFull,
+                     StandupMode::kLegacyDirect}) {
+    auto p = control::PresetRlChassisParams(route);
+    auto st = MakeNominalState(p);
+    st.q_hip = {0.724f, 1.188f, 0.724f, 1.189f};
+    st.up_in_body = {0.034243975f, 0.009464322f, 0.99936867f};
+    st.gyro_body = {0.003f, -0.008f, 0.005f};
+    for (float max_q : {0.8f, 1.35f}) {
+      p.hard_hip_angle_limit = max_q;
+      control::RlChassisController c(p);
+      W8A16PolicyBinding policy{};
+      const auto reason = max_q < 1 ? RlFault::kJointLimitExceeded : RlFault::kStartSwing;
+      ExpectStopped(c.Step(st, kEnabled, &policy.Infer, &policy), reason);
+      ExpectStopped(c.Step(MakeNominalState(p), kEnabled, &policy.Infer, &policy), reason);
+      EXPECT_EQ(policy.call_count, 0);
+    }
+  }
+}
+
+TEST(StandGuard, StartPoseAndMotionAreDistinctFromHardGuard) {
+  control::RlChassisController c;
+  auto s = MakeNominalState(c.Params());
+  for (float fold : {0.f, 0.55f, 0.70f, 0.85f}) {
+    s.q_hip = {0.425f-fold, -0.225f+fold, 0.425f-fold, -0.225f+fold};
+    EXPECT_EQ(c.ValidateStart(s), RlFault::kNone);
+  }
+  s.q_hip = {0.10f, 0.10f, 0.10f, 0.10f};
+  EXPECT_EQ(c.ValidateStart(s), RlFault::kStartFold);
+  s.q_hip = {0.21f, 0.66f, 0.21f, 0.66f};
+  EXPECT_EQ(c.ValidateStart(s), RlFault::kStartSwing);
+  s.q_hip = {-0.125f, 0.325f, -0.225f, 0.425f};
+  EXPECT_EQ(c.ValidateStart(s), RlFault::kStartAsymmetry);
+  EXPECT_EQ(c.ValidateState(s, true), RlFault::kNone);
+  s.dq_hip[1] = 0.51f;
+  EXPECT_FALSE(c.Quiet(s));
+  s.dq_hip[1] = 0.f;
+  s.dq_wheel[0] = -3.01f;
+  EXPECT_FALSE(c.Quiet(s));
+}
+
+namespace {
+control::RlChassisParams P2StandParams() {
+  auto p = control::PresetRlChassisParams(StandupMode::kRlUnifiedHeadless);
+  p.start_min_up_z = 0.94f;
+  p.run_min_up_z = 0.8f;
+  p.hw_hip_torque_limit = 12.5f;
+  p.hw_wheel_torque_limit = 3.0f;
+  p.standup_timeout_s = 3.0f;
+  return p;
+}
+
+void ExpectP2StartRejection(const control::RlChassisState& state, RlFault reason,
+                            const char* name, int code) {
+  control::RlChassisController c(P2StandParams());
+  W8A16PolicyBinding policy{};
+  const auto fault = c.ValidateStart(state);
+  ASSERT_EQ(fault, reason);
+  // rl status/dump use the name. Arm and timed-run ACKs carry the code in result_i16[0].
+  EXPECT_STREQ(control::RlFaultName(fault), name);
+  EXPECT_EQ(static_cast<int>(fault), code);
+  ExpectStopped(c.Step(state, kEnabled, &policy.Infer, &policy), reason);
+  ExpectStopped(c.Step(MakeNominalState(c.Params()), kEnabled, &policy.Infer, &policy), reason);
+  EXPECT_EQ(policy.call_count, 0);
+}
+}  // namespace
+
+TEST(StandGuard, P2ShallowCrouchRejectsSettledTiltBeforeInference) {
+  control::RlChassisController c(P2StandParams());
+  auto s = MakeNominalState(c.Params());
+  // Isolate the reported up_z range with an otherwise admissible XML fold of 0.55.
+  s.q_hip = {-0.125f, 0.325f, -0.125f, 0.325f};
+  for (float z : {0.9316f, 0.9350f, std::nextafter(0.94f, 0.f)}) {
+    SCOPED_TRACE(z);
+    s.up_in_body = {-std::sqrt(1.f - z * z), 0.f, z};
+    EXPECT_EQ(c.ValidateState(s, false), RlFault::kNone);
+    ExpectP2StartRejection(s, RlFault::kTiltExceeded, "TILT_EXCEEDED", 4);
+  }
+  s.up_in_body = {-std::sqrt(1.f - 0.94f * 0.94f), 0.f, 0.94f};
+  EXPECT_EQ(c.ValidateStart(s), RlFault::kNone);
+}
+
+TEST(StandGuard, P2DeepCrouchRejectsSettledFoldBeforeInference) {
+  control::RlChassisController c(P2StandParams());
+  auto s = MakeNominalState(c.Params());
+  s.up_in_body = {-std::sqrt(1.f - 0.998f * 0.998f), 0.f, 0.998f};
+  // RL replay, nominal fold 0.85. Settled folds are 0.860775 and 0.861325 rad.
+  s.q_hip = {-0.44035f, 0.63120f, -0.44034f, 0.63231f};
+  ASSERT_EQ(c.ValidateState(s, true), RlFault::kNone);
+  ExpectP2StartRejection(s, RlFault::kStartFold, "START_FOLD", 10);
+
+  // Keep the other leg at the inclusive 0.86 boundary to exercise both sides.
+  const std::array<float, 4> at_limit{-0.435f, 0.635f, -0.435f, 0.635f};
+  s.q_hip = at_limit;
+  ASSERT_EQ(c.ValidateStart(s), RlFault::kNone);
+  for (unsigned i : {0U, 2U}) {
+    for (float fold : {std::nextafter(0.86f, 1.f), 0.8607f, 0.8615f}) {
+      SCOPED_TRACE(i);
+      SCOPED_TRACE(fold);
+      s.q_hip = at_limit;
+      s.q_hip[i] = 0.425f - fold;
+      s.q_hip[i + 1] = -0.225f + fold;
+      ASSERT_EQ(c.ValidateState(s, true), RlFault::kNone);
+      ExpectP2StartRejection(s, RlFault::kStartFold, "START_FOLD", 10);
+    }
+  }
+}
+
+TEST(StandGuard, P2TiltBoundariesAndFeedbackLossCutTorqueWithinStep) {
+  const auto p = P2StandParams();
+  for (bool active : {false, true}) {
+    for (auto fault : {RlFault::kHipTimeout, RlFault::kWheelTimeout,
+                       RlFault::kImuTimeout, RlFault::kTiltExceeded, RlFault::kJointLimitExceeded}) {
+      auto s = MakeNominalState(p);
+      control::RlChassisController c(p);
+      MockPolicy m;
+      m.next_action[4] = 1;
+      for (int i = 0; i < (active ? 705 : 1); ++i) c.Step(s, kEnabled, &m.Infer, &m);
+      ASSERT_EQ(c.Mode(), active ? RlMode::kActive : RlMode::kSoftStart);
+      s.up_in_body[2] = active ? 0.80f : 0.94f;
+      EXPECT_EQ(c.ValidateState(s, !active), RlFault::kNone);
+      s.up_in_body[2] = std::nextafter(s.up_in_body[2], 0.f);
+      EXPECT_EQ(c.ValidateState(s, !active), RlFault::kTiltExceeded);
+      s.up_in_body[2] = fault == RlFault::kTiltExceeded ? -0.99912f : 1.0f;
+      if (fault == RlFault::kJointLimitExceeded) s.q_hip[3] = -0.80f;
+      s.hips_online = fault != RlFault::kHipTimeout;
+      s.wheels_online = fault != RlFault::kWheelTimeout;
+      s.imu_online = fault != RlFault::kImuTimeout;
+      const int count = m.call_count;
+      ExpectStopped(c.Step(s, kEnabled, &m.Infer, &m), fault);
+      ExpectStopped(c.Step(MakeNominalState(p), kEnabled, &m.Infer, &m), fault);
+      EXPECT_EQ(count, m.call_count);
+    }
+  }
+}
+
+TEST(StandGuard, TimerAloneNeverHandoffsAndTimeoutStops) {
+  for (auto route : {StandupMode::kRlUnifiedHeadless, StandupMode::kRlUnifiedFull,
+                     StandupMode::kLegacyDirect}) {
+    auto p = control::PresetRlChassisParams(route);
+    p.standup_timeout_s = 1.60f;
+    control::RlChassisController c(p);
+    MockPolicy m;
+    auto s = MakeNominalState(p);
+    for (int i = 0; i < 800; ++i) {
+      if (i == 2) s.dq_wheel[0] = 5.0f;
+      ASSERT_EQ(c.Step(s, kEnabled, &m.Infer, &m).mode, RlMode::kSoftStart);
+    }
+    ExpectStopped(c.Step(s, kEnabled, &m.Infer, &m), RlFault::kStandupTimeout);
+  }
+}
+
+TEST(StandGuard, ContinuousStabilityRequiredAndMotionCommandHeld) {
+  control::RlChassisController c;
+  MockPolicy m;
+  auto s = MakeNominalState(c.Params());
+  control::RlChassisCommand cmd{0.5f, 0.4f, 0.01f, true};
+  for (int i = 0; i < 850; ++i) {
+    s.gyro_body[1] = i == 700 ? 0.6f : 0.0f;
+    ASSERT_EQ(c.Step(s, cmd, &m.Infer, &m).mode, RlMode::kSoftStart);
+    EXPECT_EQ(m.last_obs[4*29+6], 0.f);
+  }
+  EXPECT_EQ(c.Step(s, cmd, &m.Infer, &m).mode, RlMode::kActive);
+  EXPECT_FLOAT_EQ(m.last_obs[4*29+6], 0.5f);
+}
+
+TEST(StandGuard, StartWindowNeedsDistinctRoundsNoHeartbeatOrStaleReuse) {
+  mc02_rl::StartWindow w;
+  mc02_rl::HipCounts counts{1,1,1,1};
+  mc02_rl::HipRoutes buses{1,1,1,1};
+  auto sample = [&](unsigned ms, bool valid = true) { w.Observe(ms, 9, counts, buses, {}, valid); };
+  for (unsigned i = 0; i <= 32; i += 2) sample(i);
+  EXPECT_FALSE(w.Ready(32, 9));
+  counts = {2,2,2,1}; sample(34);
+  EXPECT_EQ(w.Rounds(), 1u);
+  counts[3] = 2; sample(36);
+  counts.fill(3); sample(38);
+  EXPECT_TRUE(w.Ready(38, 9));
+  EXPECT_FALSE(w.Ready(38, 10));
+  EXPECT_FALSE(w.Ready(45, 9));
+  buses[0] = 0; sample(40);
+  EXPECT_FALSE(w.Ready(40, 9));
+  sample(42, false);
+  EXPECT_EQ(w.Rounds(), 0u);
+  for (unsigned i = 44; i < 200; i += 2) sample(i);
+  EXPECT_FALSE(w.Ready(200, 9));
+}
+
+TEST(StandGuard, TraceWrapsInChronologicalOrderAndDiagnosticCommandsCannotDrive) {
+  mc02_rl::TraceIndex<3> ring;
+  std::array<int, 3> buf{};
+  for (int i=0;i<8;++i) buf[ring.Push()] = i;
+  ASSERT_EQ(ring.Size(), 3U);
+  for (unsigned i=0;i<3;++i) EXPECT_EQ(buf[ring.At(i)], 5 + static_cast<int>(i));
+  for (auto name : {"m3508", "m2006", "wheels", "chassistest", "fric", "loader", "fricramp"})
+    EXPECT_FALSE(mc02_rl::NonDrivingDiagnostic(name, "0", "ping"));
+  EXPECT_FALSE(mc02_rl::NonDrivingDiagnostic("mi", "home", "ping"));
+  EXPECT_FALSE(mc02_rl::NonDrivingDiagnostic("dm", "4", "en"));
+  EXPECT_TRUE(mc02_rl::NonDrivingDiagnostic("mi", "4", "ping"));
+  EXPECT_TRUE(mc02_rl::NonDrivingDiagnostic("send0", "", ""));
+}
+
+TEST(StandGuard, HeartbeatMaskCannotOverrideSensorAge) {
+  control::RlChassisController c;
+  for (unsigned axis = 0; axis < 7; ++axis) {
+    for (bool running : {false, true}) {
+      auto st = MakeNominalState(c.Params());
+      std::array<std::uint8_t, 7> ages{};
+      ages[axis] = axis < 4 && !running ? 48 : 20;
+      mc02_rl::ApplyFeedbackAges(st, ages, running);
+      EXPECT_EQ(c.ValidateState(st, true), RlFault::kNone);
+      ++ages[axis];
+      mc02_rl::ApplyFeedbackAges(st, ages, running);
+      EXPECT_EQ(c.ValidateState(st, true), axis < 4 ? RlFault::kHipTimeout :
+                axis < 6 ? RlFault::kWheelTimeout : RlFault::kImuTimeout);
+    }
+  }
+}
+
+TEST(StandGuard, TraceTermsRecoverUnclippedControllerAndWheelAssist) {
+  control::RlChassisController c;
+  auto st = MakeNominalState(c.Params());
+  st.q_hip = {-.125f,.325f,-.125f,.325f};
+  MockPolicy m;
+  m.next_action = {1.f,-1.f,1.f,-1.f,-1.f,-1.f};
+  const auto out = c.Step(st, kEnabled, &m.Infer, &m);
+  ASSERT_EQ(out.mode, RlMode::kSoftStart);
+  EXPECT_NEAR(out.terms.wheel_assist, -1.08f, 1e-5f);
+  EXPECT_NEAR(out.terms.before_limit[4], -5.28f, 1e-5f);
+  for (unsigned i=0;i<4;++i) {
+    EXPECT_NEAR(out.terms.pd[i]+out.terms.bias[i],out.terms.before_limit[i],1e-5f);
+    EXPECT_GT(std::abs(out.terms.before_limit[i]), std::abs(out.tau_hip[i]));
+  }
 }

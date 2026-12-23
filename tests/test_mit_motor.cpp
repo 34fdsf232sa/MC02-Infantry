@@ -336,3 +336,131 @@ TEST(MitFrames, DetectsXiaomiIdleHeartbeatFrame) {
   EXPECT_FALSE(drivers::IsXiaomiHeartbeatFrame(mit2));
   EXPECT_FALSE(drivers::IsXiaomiHeartbeatFrame(mit3));
 }
+
+TEST(MitDecode, XiaomiSignaturesPreserveLastFeedbackForEveryIdAndState) {
+  const auto range = RangeOf(12.5f, 45.0f, 18.0f);
+  for (unsigned first = 0; first <= 0xFFU; ++first) {
+    SCOPED_TRACE(first);
+    const auto header = static_cast<std::uint8_t>(first);
+    const CanPayload heartbeat{header, 0xFE, 0x01, 0x00, 0x4C, 0x59, 0x4A, 0xEF};
+    const CanPayload setup{header, 0xFE, 0x53, 0x45, 0x54, 0x55, 0x50, 0xEF};
+    EXPECT_TRUE(drivers::IsXiaomiHeartbeatFrame(heartbeat));
+    EXPECT_FALSE(drivers::IsXiaomiSetupFrame(heartbeat));
+    EXPECT_TRUE(drivers::IsXiaomiSetupFrame(setup));
+    EXPECT_FALSE(drivers::IsXiaomiHeartbeatFrame(setup));
+    for (const auto& frame : {heartbeat, setup}) {
+      MitFeedback out{5, 1, 1.25f, -2.5f, 3.0f, 29, 31};
+      EXPECT_FALSE(DecodeFeedback(frame, range, out));
+      EXPECT_EQ(out.motor_id, 5U);
+      EXPECT_EQ(out.state, 1U);
+      EXPECT_FLOAT_EQ(out.position, 1.25f);
+      EXPECT_FLOAT_EQ(out.velocity, -2.5f);
+      EXPECT_FLOAT_EQ(out.torque, 3.0f);
+      EXPECT_EQ(out.mos_temp, 29);
+      EXPECT_EQ(out.rotor_temp, 31);
+    }
+  }
+}
+
+TEST(MitDecode, ZeroFeedbackDecodesForEveryMotorId) {
+  const auto range = RangeOf(12.5f, 45.0f, 18.0f);
+  for (std::uint8_t id = 0; id < 16; ++id) {
+    const CanPayload zero{id, 0x7F, 0xFF, 0x7F, 0xF7, 0xFF, 0xFE, 0xEF};
+    MitFeedback out{};
+    ASSERT_TRUE(DecodeFeedback(zero, range, out));
+    EXPECT_EQ(out.motor_id, id);
+    EXPECT_EQ(out.state, 0U);
+    EXPECT_NEAR(out.position, 0.0f, range.p_max / 65535.0f + 1e-6f);
+    EXPECT_NEAR(out.velocity, 0.0f, range.v_max / 4095.0f + 1e-5f);
+    EXPECT_NEAR(out.torque, 0.0f, range.t_max / 4095.0f + 1e-5f);
+  }
+}
+
+TEST(MitDecode, PartialSetupSignatureRemainsPositionFeedback) {
+  const CanPayload setup{0x04, 0xFE, 0x53, 0x45, 0x54, 0x55, 0x50, 0xEF};
+  for (std::size_t i = 1; i < setup.size(); ++i) {
+    auto feedback = setup;
+    feedback[i] ^= 0x01U;
+    EXPECT_FALSE(drivers::IsXiaomiSetupFrame(feedback)) << i;
+    MitFeedback out{};
+    ASSERT_TRUE(DecodeFeedback(feedback, RangeOf(12.5f, 45.0f, 18.0f), out)) << i;
+    EXPECT_EQ(out.motor_id, 4U);
+    EXPECT_EQ(out.state, 0U);
+  }
+}
+
+TEST(MitFrames, PartialHeartbeatSignatureRemainsPositionFeedback) {
+  const CanPayload heartbeat{0x05, 0xFE, 0x01, 0x00, 0x4C, 0x59, 0x4A, 0xEF};
+  // The old four-byte predicate discarded these valid MIT feedback payloads.
+  for (std::size_t changed_byte : {4U, 5U, 6U}) {
+    auto feedback = heartbeat;
+    feedback[changed_byte] ^= 0x01U;
+    EXPECT_FALSE(drivers::IsXiaomiHeartbeatFrame(feedback)) << changed_byte;
+    MitFeedback decoded{};
+    ASSERT_TRUE(DecodeFeedback(feedback, RangeOf(12.5f, 45.0f, 18.0f), decoded));
+    EXPECT_EQ(decoded.motor_id, 5U);
+  }
+}
+
+TEST(MitDecode, EveryChassisHipIdAndStatePreservePayloadAndHeartbeatClassification) {
+  const auto range = RangeOf(12.5f, 45.0f, 18.0f);
+  // Shared standard ID 0x006 is dispatched using this payload nibble.
+  const std::array<std::uint8_t, 4> hip_ids{5U, 3U, 4U, 2U};
+  for (std::uint8_t id : hip_ids) {
+    const CanPayload heartbeat{id, 0xFE, 0x01, 0x00, 0x4C, 0x59, 0x4A, 0xEF};
+    EXPECT_TRUE(drivers::IsXiaomiHeartbeatFrame(heartbeat));
+    for (std::uint8_t state = 0; state < 16; ++state) {
+      const CanPayload feedback{static_cast<std::uint8_t>((state << 4) | id),
+                                0x76, 0xA4, 0x80, 0xC7, 0xFF, 0xFE, 0xEF};
+      ASSERT_FALSE(drivers::IsXiaomiHeartbeatFrame(feedback));
+      MitFeedback decoded{};
+      ASSERT_TRUE(DecodeFeedback(feedback, range, decoded));
+      EXPECT_EQ(decoded.motor_id, id);
+      EXPECT_EQ(decoded.state, state);
+      EXPECT_NEAR(decoded.position, 0x76A4 * 25.0f / 65535.0f - 12.5f, 1e-5f);
+      EXPECT_NEAR(decoded.velocity, 0x80C * 90.0f / 4095.0f - 45.0f, 1e-5f);
+      EXPECT_NEAR(decoded.torque, 0x7FF * 36.0f / 4095.0f - 18.0f, 1e-5f);
+      EXPECT_EQ(decoded.mos_temp, -2);
+      EXPECT_EQ(decoded.rotor_temp, -17);
+    }
+  }
+}
+
+TEST(MitDecode, QuarantineSyntheticReplyAndRejectPhysicallyImpossibleStep) {
+  const auto range = RangeOf(12.5f, 45.f, 18.f);
+  const CanPayload suspect{4, 0xfe, 'M', 'O', 'T', 'O', 'R', 0xef};
+  MitFeedback f{};
+  f.position = 0.731f;
+  EXPECT_FALSE(DecodeFeedback(suspect, range, f));
+  EXPECT_FLOAT_EQ(f.position, 0.731f);
+  auto other = suspect;
+  other[5] ^= 1;
+  MitFeedback next{};
+  ASSERT_TRUE(DecodeFeedback(other, range, next));
+  EXPECT_NEAR(next.position, 12.33444f, 1e-5f);
+  EXPECT_EQ(next.mos_temp, 82);
+  EXPECT_FALSE(drivers::PlausibleHipStep(range, f, next, 20));
+  next.position = 0.8f;
+  EXPECT_TRUE(drivers::PlausibleHipStep(range, f, next, 2));
+}
+
+TEST(MitDecode, RejectionPreservesFreshnessAndCapturesOriginalBytes) {
+  const auto range = RangeOf(12.5f, 45.f, 18.f);
+  MitFeedback f{};
+  f.position = 0.731f;
+  std::uint32_t stamp = 65935, count = 27;
+  drivers::RejectedHipFrame bad{};
+  const CanPayload vector{4, 0xfe, 'M', 'O', 'T', 'O', 'R', 0xef};
+  ASSERT_FALSE(drivers::AcceptHipSample(vector, range, 65955, 1, true, f, stamp, count, bad));
+  EXPECT_EQ(stamp,65935U);
+  EXPECT_EQ(count,27U);
+  EXPECT_FLOAT_EQ(f.position,0.731f);
+  EXPECT_EQ(bad.bytes,vector);
+  EXPECT_EQ(bad.ms,65955U);
+  EXPECT_EQ(bad.count,1U);
+  const CanPayload normal{4, 0x87, 0x7c, 0x7f, 0x87, 0xff, 0xfe, 0xef};
+  EXPECT_TRUE(drivers::AcceptHipSample(normal, range, 65975, 1, true, f, stamp, count, bad));
+  EXPECT_EQ(stamp,65975U);
+  EXPECT_EQ(count,28U);
+  EXPECT_EQ(bad.bytes,vector);
+}

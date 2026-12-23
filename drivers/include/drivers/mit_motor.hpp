@@ -64,7 +64,7 @@ inline constexpr CanPayload kClearErrorFrame{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 // 量程无效时返回全零指令帧（零位置、零增益、零力矩），不会给电机施加力。
 CanPayload EncodeCommand(const MitCommand& cmd, const MitRange& range);
 
-// 解码反馈帧。量程无效返回 false，此时 out 不被修改。
+// Reject known non-feedback and quarantined payloads without changing out.
 // 这里不做电机 ID 过滤：共用反馈 ID 的多个电机由调用方按 motor_id 分发。
 bool DecodeFeedback(const CanPayload& data, const MitRange& range, MitFeedback& out);
 
@@ -72,7 +72,54 @@ bool DecodeFeedback(const CanPayload& data, const MitRange& range, MitFeedback& 
 //   {motor_id, 0xFE, 0x01, 0x00, 0x4C, 0x59, 0x4A, 0xEF}
 // 该帧不是 MIT 运控反馈（若误解码会得到 position=+12.305 rad, velocity=-44.8 rad/s, mos_temp=74°C）。
 inline constexpr bool IsXiaomiHeartbeatFrame(const CanPayload& data) {
-  return data[1] == 0xFEU && data[2] == 0x01U && data[3] == 0x00U && data[7] == 0xEFU;
+  return data[1] == 0xFEU && data[2] == 0x01U && data[3] == 0x00U &&
+         data[4] == 0x4CU && data[5] == 0x59U && data[6] == 0x4AU && data[7] == 0xEFU;
+}
+
+// 实测签名 FE "SETUP" EF。首字节由调用方用于区分电机。
+inline constexpr bool IsXiaomiSetupFrame(const CanPayload& data) {
+  return data[1] == 0xFEU && data[2] == 0x53U && data[3] == 0x45U &&
+         data[4] == 0x54U && data[5] == 0x55U && data[6] == 0x50U && data[7] == 0xEFU;
+}
+
+// Candidate only: a synthetic FE MOTOR EF payload reproduces the RF spike.
+// Quarantine the exact envelope, never a prefix (nearby MIT values are valid).
+inline constexpr bool IsSuspectMotorReply(const CanPayload& d) {
+  return d[1] == 0xFE && d[2] == 'M' && d[3] == 'O' && d[4] == 'T' &&
+         d[5] == 'O' && d[6] == 'R' && d[7] == 0xEF;
+}
+
+struct RejectedHipFrame {
+  CanPayload bytes{};
+  std::uint32_t ms{}, count{};
+  std::uint8_t bus{}, dlc{};
+};
+
+// MCU time is quantized to 1 ms. Allow 2 ms of timestamp/transport skew.
+// A stale stream needs fresh samples before startup, not extrapolation.
+inline bool PlausibleHipStep(const MitRange& range, const MitFeedback& last,
+                             const MitFeedback& next, std::uint32_t age_ms) {
+  if (age_ms > 120U) return true;
+  const float bound = range.v_max * 0.001f * static_cast<float>(age_ms + 2U);
+  const float delta = next.position - last.position;
+  return delta >= -bound && delta <= bound;
+}
+
+// Shared by the ISR and host tests. On failure only the quarantine record changes.
+inline bool AcceptHipSample(const CanPayload& bytes, const MitRange& range,
+                            std::uint32_t now, std::uint8_t bus, bool seen,
+                            MitFeedback& feedback, std::uint32_t& stamp,
+                            std::uint32_t& count, RejectedHipFrame& rejected) {
+  MitFeedback next{};
+  if (!DecodeFeedback(bytes, range, next) ||
+      (seen && !PlausibleHipStep(range, feedback, next, now - stamp))) {
+    rejected = {bytes, now, rejected.count + 1U, bus, 8U};
+    return false;
+  }
+  feedback = next;
+  stamp = now;
+  ++count;
+  return true;
 }
 
 }  // namespace drivers

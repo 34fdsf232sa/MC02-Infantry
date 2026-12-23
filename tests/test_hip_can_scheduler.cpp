@@ -155,7 +155,7 @@ TEST(HipCanScheduler, ResolvePingBusMaskHandlesColdStartAndPartialDiscovery) {
     EXPECT_EQ(ResolveHipPingBusMask(1, known, buses, rx_seen, true), 0x03U);
   }
 
-  // 5) 非广播静默模式：未知髋只走 first_hip_bus（若全未知则 CAN1）
+  // 5) 非广播静默模式：未知髋只走已知髋总线（若全未知则 CAN1）
   {
     const std::array<bool, 4> known{false, true, false, false};
     const std::array<std::uint8_t, 4> buses{0U, 2U, 0U, 0U};
@@ -165,4 +165,122 @@ TEST(HipCanScheduler, ResolvePingBusMaskHandlesColdStartAndPartialDiscovery) {
     const std::array<bool, 4> none_known{false, false, false, false};
     EXPECT_EQ(ResolveHipPingBusMask(0, none_known, buses, rx_seen, false), 0x01U);
   }
+}
+
+TEST(HipCanScheduler, UnknownHipsProbeEveryKnownHipBusWithoutRxHint) {
+  // Known hip buses remain useful even when no separate RX hint was supplied.
+  const std::array<bool, 4> known{false, true, false, true};
+  const std::array<std::uint8_t, 4> buses{0U, 1U, 0U, 2U};
+  const std::array<bool, 3> rx_seen{false, false, false};
+  for (bool broadcast : {false, true}) {
+    EXPECT_EQ(ResolveHipPingBusMask(0, known, buses, rx_seen, broadcast), 0x06U);
+    EXPECT_EQ(ResolveHipPingBusMask(2, known, buses, rx_seen, broadcast), 0x06U);
+    EXPECT_EQ(ResolveHipPingBusMask(1, known, buses, rx_seen, broadcast), 0x02U);
+    EXPECT_EQ(ResolveHipPingBusMask(3, known, buses, rx_seen, broadcast), 0x04U);
+  }
+}
+
+TEST(HipCanScheduler, Can2RearDiscoveryKeepsBothUnknownFrontHipsScheduled) {
+  // App order is LF ID5, LR ID3, RF ID4, RR ID2. Only the rear hips are known.
+  const std::array<bool, 4> known{false, true, false, true};
+  const std::array<std::uint8_t, 4> buses{0U, 1U, 0U, 1U};
+  const std::array<bool, 3> rx_seen{false, true, false};
+  for (bool broadcast : {false, true}) {
+    HipCanScheduler sched;
+    std::array<std::uint8_t, 4> masks{};
+    std::array<int, 4> counts{};
+    for (std::size_t k = 0; k < masks.size(); ++k) {
+      masks[k] = ResolveHipPingBusMask(k, known, buses, rx_seen, broadcast);
+      ASSERT_EQ(masks[k], 0x02U);
+    }
+    for (int tick = 0; tick < 16; ++tick) {
+      const auto picked = sched.PickForTick(masks);
+      AssertNoBusConflict(picked, masks);
+      ASSERT_EQ(PopCount(picked), 1);
+      for (std::size_t k = 0; k < counts.size(); ++k) {
+        if ((picked & (1U << k)) != 0U) {
+          ++counts[k];
+        }
+      }
+    }
+    for (int count : counts) {
+      EXPECT_EQ(count, 4);
+    }
+  }
+}
+
+TEST(HipCanScheduler, InvalidKnownBusCannotHideAValidKnownBus) {
+  const std::array<bool, 4> known{true, true, false, false};
+  const std::array<std::uint8_t, 4> buses{0xFFU, 1U, 0U, 0U};
+  const std::array<bool, 3> rx_seen{false, false, false};
+  EXPECT_EQ(ResolveHipPingBusMask(0, known, buses, rx_seen, false), 0x02U);
+  EXPECT_EQ(ResolveHipPingBusMask(2, known, buses, rx_seen, true), 0x02U);
+  EXPECT_EQ(ResolveHipPingBusMask(4, known, buses, rx_seen, true), 0U);
+}
+
+TEST(HipCanScheduler, FirstFailureKeepsPriorityUntilRetryAccepted) {
+  HipCanScheduler sched;
+  const HipCanScheduler::BusMasks masks{2, 2, 2, 2};
+  EXPECT_EQ(sched.SelectForTick(masks), 1U);
+  EXPECT_EQ(sched.SelectForTick(masks), 1U);
+  sched.CommitAccepted(1U, 0U);
+  EXPECT_EQ(sched.SelectForTick(masks), 1U);
+  sched.CommitAccepted(1U, 1U);
+  EXPECT_EQ(sched.SelectForTick(masks), 2U);
+}
+
+TEST(HipCanScheduler, PersistentFailuresYieldToAllCan2Peers) {
+  const HipCanScheduler::BusMasks masks{2, 2, 2, 2};
+  for (unsigned failures = 0; failures < 16; ++failures) {
+    HipCanScheduler sched;
+    for (int round = 0; round < 8; ++round) {
+      for (std::uint8_t bit = 1U; bit <= 8U; bit <<= 1) {
+        ASSERT_EQ(sched.SelectForTick(masks), bit);
+        if ((failures & bit) != 0U) {
+          sched.CommitAccepted(bit, 0U);
+          ASSERT_EQ(sched.SelectForTick(masks), bit);
+          sched.CommitAccepted(bit, 0U);
+        } else {
+          sched.CommitAccepted(bit, bit);
+        }
+      }
+    }
+  }
+}
+
+TEST(HipCanScheduler, SplitBusesAdvanceIndependentlyOnPartialSuccess) {
+  HipCanScheduler sched;
+  const HipCanScheduler::BusMasks masks{1, 1, 2, 2};
+  EXPECT_EQ(sched.SelectForTick(masks), 0x05U);
+  sched.CommitAccepted(0x05U, 0x04U);
+  EXPECT_EQ(sched.SelectForTick(masks), 0x09U);
+  sched.CommitAccepted(0x09U, 0x08U);
+  EXPECT_EQ(sched.SelectForTick(masks), 0x06U);
+}
+
+TEST(HipCanScheduler, IdleSpacingUsesLastSuccessfulEnqueuePerBusWithoutCatchUp) {
+  HipCanScheduler sched;
+  EXPECT_EQ(sched.ReadyIdleBuses(0U, 8U), 7U);
+  sched.RecordIdleEnqueue(1, 0U);
+  sched.RecordIdleEnqueue(0, 3U);
+  EXPECT_EQ(sched.ReadyIdleBuses(7U, 8U), 4U);
+  EXPECT_EQ(sched.ReadyIdleBuses(8U, 8U), 6U);
+  EXPECT_EQ(sched.ReadyIdleBuses(100U, 8U), 7U);
+  sched.RecordIdleEnqueue(1, 100U);
+  EXPECT_EQ(sched.ReadyIdleBuses(100U, 8U), 5U);
+  EXPECT_EQ(sched.ReadyIdleBuses(107U, 8U), 5U);
+  EXPECT_EQ(sched.ReadyIdleBuses(108U, 8U), 7U);
+}
+
+TEST(HipCanScheduler, IdleClockWrapAndResetClearRetryAndSpacing) {
+  HipCanScheduler sched;
+  sched.RecordIdleEnqueue(1, 0xFFFFFFFCU);
+  EXPECT_EQ(sched.ReadyIdleBuses(3U, 8U), 5U);
+  EXPECT_EQ(sched.ReadyIdleBuses(4U, 8U), 7U);
+  sched.RecordIdleEnqueue(1, 4U);
+  sched.CommitAccepted(1U, 0U);
+  sched.Reset();
+  EXPECT_EQ(sched.ReadyIdleBuses(4U, 8U), 7U);
+  sched.CommitAccepted(1U, 0U);
+  EXPECT_EQ(sched.SelectForTick({2, 2, 2, 2}), 1U);
 }

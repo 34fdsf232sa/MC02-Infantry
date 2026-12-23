@@ -67,6 +67,100 @@ TEST(ChassisSafetyGateTest, StopGenerationGateCancelsInFlightStartAndMutation) {
   EXPECT_TRUE(stop_gen.Matches(fresh_capture));
 }
 
+TEST(ChassisSafetyGateTest, StopSerializesFirstPassAndRedundancyPerPhysicalBus) {
+  drivers::DisableRetryTracker tracker;
+  drivers::HipCanScheduler sched;
+  const std::array<std::uint8_t, 4> routes{2, 2, 2, 2};
+  std::array<unsigned, 4> count{};
+  unsigned tick = 0, attempts = 0, wheels = 0;
+  auto hip = [&](std::size_t k, std::size_t bus) {
+    EXPECT_EQ(bus, 1U);
+    EXPECT_GT(wheels, 0U);
+    EXPECT_EQ(++attempts, 1U) << "tick=" << tick;
+    EXPECT_EQ(count[k]++, tick / 4);
+    return true;
+  };
+  auto wheel = [&](std::size_t bus) { EXPECT_EQ(bus, 1U); ++wheels; return true; };
+  tracker.BeginStopMasks(routes, 2, hip, wheel);
+  EXPECT_EQ(attempts, 1U);
+  EXPECT_EQ(wheels, 1U);
+  for (tick = 1; tick <= 7; ++tick) {
+    attempts = 0;
+    tracker.BeginStopMasks(routes, 2, hip, wheel);  // repeated request during the same stop
+    ASSERT_TRUE(tracker.StepTick(sched, hip, wheel));
+    EXPECT_EQ(attempts, 1U);
+  }
+  for (auto n : count) EXPECT_EQ(n, 2U);
+  EXPECT_FALSE(tracker.Active());
+  EXPECT_FALSE(tracker.StopIncomplete());
+}
+
+TEST(ChassisSafetyGateTest, StopClockWrapCatchupAndDrain) {
+  drivers::DisableRetryTracker tracker;
+  constexpr auto start = 0xfffffc00U;
+  unsigned hips = 0, wheels = 0;
+  auto hip = [&](unsigned, unsigned) { ++hips; return true; };
+  auto wheel = [&](unsigned) { ++wheels; return true; };
+  tracker.BeginAt(start, {2,2,2,2}, 2, hip, wheel);
+  EXPECT_EQ(hips, 1U);
+  EXPECT_EQ(wheels, 1U);
+  for (unsigned us : {0U, 1U, 1999U}) tracker.StepAt(start + us, 2, hip, wheel);
+  EXPECT_EQ(hips, 1U);
+  for (unsigned us = 2000; us < 10000; us += 100) tracker.StepAt(start + us, 5, hip, wheel);
+  EXPECT_EQ(hips, 1U);  // off-bus readiness cannot release CAN2
+  EXPECT_EQ(wheels, 1U);
+  for (unsigned i = 0; i < 7; ++i) {
+    const auto now = start + 10000U + 2000U*i;
+    tracker.BeginAt(now, {2,2,2,2}, 2, hip, wheel);
+    tracker.StepAt(now, 2, hip, wheel);
+    tracker.StepAt(now, 2, hip, wheel);
+    EXPECT_EQ(hips, 2U + i);
+    EXPECT_FALSE(tracker.StopIncomplete());
+    EXPECT_TRUE(tracker.Active());
+  }
+  tracker.StepAt(start + 24000U, 0, hip, wheel);
+  EXPECT_TRUE(tracker.Active());
+  tracker.StepAt(start + 26000U, 2, hip, wheel);
+  EXPECT_FALSE(tracker.Active());
+  EXPECT_FALSE(tracker.StopIncomplete());
+  EXPECT_EQ(hips, 8U);
+}
+
+TEST(ChassisSafetyGateTest, StopStalledBusDoesNotBlockHealthyBusOrForgetDebt) {
+  drivers::DisableRetryTracker tracker;
+  std::array<int,3> sent{};
+  auto hip = [&](unsigned, unsigned b) { ++sent[b]; return true; };
+  auto wheel = [](unsigned) { return true; };
+  tracker.BeginAt(0, {3,3,3,3}, 3, hip, wheel);
+  for (unsigned us = 2000; us <= 68000; us += 2000) tracker.StepAt(us, 1, hip, wheel);
+  EXPECT_TRUE(tracker.Active());
+  EXPECT_TRUE(tracker.StopIncomplete());
+  EXPECT_EQ(sent[0], 8);
+  EXPECT_EQ(sent[1], 1);
+  for (unsigned us = 70000; us <= 86000; us += 2000) tracker.StepAt(us, 3, hip, wheel);
+  EXPECT_EQ(sent[1], 8);
+  EXPECT_FALSE(tracker.Active());
+  EXPECT_FALSE(tracker.StopIncomplete());
+}
+
+TEST(ChassisSafetyGateTest, StopBringBackAllUnsentRoutesAfterExhaustion) {
+  drivers::DisableRetryTracker tracker;
+  drivers::HipCanScheduler sched;
+  std::array<unsigned, 4> sent{};
+  auto hip = [&](unsigned i, unsigned) { ++sent[i]; return true; };
+  auto wheel = [](unsigned) { return true; };
+  tracker.BeginStopMasks({2,2,2,2}, 2, hip, wheel, 1);
+  tracker.StepTick(sched, hip, wheel);
+  EXPECT_TRUE(tracker.StopIncomplete());
+  EXPECT_FALSE(tracker.Active());
+  for (auto route : tracker.UnresolvedHipBusMasks()) EXPECT_EQ(route, 2U);
+  sent.fill(0);
+  tracker.BeginStopMasks({}, 0, hip, wheel);
+  while (tracker.StepTick(sched, hip, wheel)) {}
+  for (auto n : sent) EXPECT_EQ(n, 2U);
+  EXPECT_FALSE(tracker.StopIncomplete());
+}
+
 TEST(ChassisSafetyGateTest, DisableRetryTrackerPreservesPartialKnownMapAndHandlesQueueFull) {
   drivers::HipCanScheduler sched;
   drivers::DisableRetryTracker tracker;

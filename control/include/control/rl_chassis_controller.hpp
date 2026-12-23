@@ -78,6 +78,14 @@ enum class RlFault : std::uint8_t {
   kInferenceFailed = 6,
   kStandupTimeout = 7,
   kCanTxFailed = 8,
+  kStartSwing = 9,
+  kStartFold = 10,
+  kStartAsymmetry = 11,
+  kStartMotion = 12,
+  kStartFeedback = 13,
+  kHipFrameRejected = 14,
+  kControlGap = 15,
+  kEmergencyStop = 16,
 };
 
 // 神经网络前向推理回调：输入长度为 obs_dim (145 或 125) 的连续观测，输出 6 维动作。
@@ -154,6 +162,17 @@ struct RlChassisParams {
   float hard_pair_diff_max = 1.06f;
 };
 
+// Commissioning windows in model coordinates. These do not replace mechanical limits.
+struct StandupGuard {
+  static constexpr float swing_max = 0.12f, asymmetry_max = 0.08f;
+  static constexpr float fold_min = -0.08f, fold_max = 0.86f;
+  static constexpr float nominal_max = 0.10f, crouch_min = 0.45f;
+  static constexpr float upright_z = 0.9961947f;  // cos(5 deg)
+  static constexpr float gyro_max = 0.40f, hip_speed_max = 0.50f;
+  static constexpr float wheel_speed_max = 3.0f, stand_error_max = 0.08f;
+  static constexpr float dwell_s = 0.30f;
+};
+
 struct RlChassisState {
   std::array<float, 3> gyro_body{0.0f, 0.0f, 0.0f};     // 机体系角速度 (rad/s)
   std::array<float, 3> up_in_body{0.0f, 0.0f, 1.0f};    // 世界 +Z 在机体系投影，直立为 [0,0,+1]
@@ -180,7 +199,14 @@ struct RlChassisCommand {
   bool enabled = false;  // 使能死区开关（如 DS5 L1 按住或台架测试使能）
 };
 
+struct ControlTerms {
+  std::array<float, 4> pd{}, bias{};
+  std::array<float, 6> before_limit{};
+  float wheel_assist{};
+};
+
 struct RlChassisOutput {
+  ControlTerms terms{};
   RlMode mode = RlMode::kDisabled;
   RlFault fault = RlFault::kNone;
   bool policy_updated = false;     // 本拍是否执行了 50 Hz 神经网络推理
@@ -231,6 +257,9 @@ class RlChassisController {
   RlFault ValidateState(const RlChassisState& state, bool strict_tilt) const {
     return CheckSafety(state, strict_tilt);
   }
+  RlFault ValidateStart(const RlChassisState& state) const;
+  static bool Quiet(const RlChassisState& state);
+  float StableSeconds() const { return static_cast<float>(stable_ticks_) * params_.control_dt; }
   RlChassisOutput Step(const RlChassisState& state, const RlChassisCommand& cmd,
                        RlInferFn infer_fn, void* infer_ctx);
 
@@ -272,6 +301,7 @@ class RlChassisController {
   std::uint32_t decimation_counter_ = 0;
   std::uint32_t soft_start_counter_ = 0;
   std::uint32_t standup_ticks_ = 0;
+  std::uint32_t stable_ticks_ = 0;
   std::uint32_t policy_steps_ = 0;
   std::array<float, kRlNumHips> q_start_{0.0f, 0.0f, 0.0f, 0.0f};
   std::array<float, kRlActionDim> last_action_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};

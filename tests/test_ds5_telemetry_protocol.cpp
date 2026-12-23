@@ -159,6 +159,88 @@ TEST(Ds5TelemetryProtocolTest, SlidingResyncRecoversRealFrameInsideFakePrefix) {
   EXPECT_EQ(estop.cmd_id, DS5_ACT_EMERGENCY_STOP);
 }
 
+TEST(Ds5TelemetryProtocolTest, EmergencyStopSurvivesFullFifoAndFollowingFlood) {
+  using ds5_remote::Receiver;
+  Receiver rx;
+  constexpr auto n = Receiver::kAppCmdQueueCapacity;
+  for (std::size_t i = 0; i < 3 * n; ++i) {
+    if (i == n) {
+      const auto stop = Receiver::EncodeAppCommand(99, DS5_ACT_EMERGENCY_STOP);
+      rx.FeedBytes(stop.data(), stop.size(), 100);
+    }
+    const auto ping = Receiver::EncodeAppCommand(i, DS5_ACT_PING_SENSORS);
+    rx.FeedBytes(ping.data(), ping.size(), 100);
+  }
+  EXPECT_EQ(rx.ValidAppCommands(), 3 * n + 1);
+  EXPECT_EQ(rx.DroppedAppCommands(), 2 * n);
+  EXPECT_EQ(rx.PendingAppCommands(), n + 1);
+  ds5_app_cmd_frame_t cmd{};
+  ASSERT_TRUE(rx.PopEmergencyStop(cmd));
+  EXPECT_EQ(cmd.seq, 99U);
+  EXPECT_EQ(cmd.cmd_id, DS5_ACT_EMERGENCY_STOP);
+  EXPECT_FALSE(rx.PopEmergencyStop(cmd));
+  for (std::size_t i = 2 * n; i < 3 * n; ++i) {
+    ASSERT_TRUE(rx.PopAppCommand(cmd));
+    EXPECT_EQ(cmd.seq, i);
+  }
+  EXPECT_FALSE(rx.PopAppCommand(cmd));
+}
+
+TEST(Ds5TelemetryProtocolTest, StopCancelsQueuedRunAndReleaseWithoutReorderingOtherCommands) {
+  ds5_remote::Receiver rx;
+  const auto feed = [&](std::uint8_t seq, std::uint8_t id, std::uint8_t arg = 0) {
+    const auto frame = ds5_remote::Receiver::EncodeAppCommand(seq, id, arg);
+    rx.FeedBytes(frame.data(), frame.size(), 100);
+  };
+  ds5_app_cmd_frame_t cmd{};
+  for (int i = 0; i < 6; ++i) {  // Move the FIFO head close to wraparound.
+    feed(i, DS5_ACT_PING_SENSORS);
+    ASSERT_TRUE(rx.PopAppCommand(cmd));
+  }
+  feed(250, DS5_ACT_ARM_TELEOP, 1);
+  feed(251, DS5_ACT_READ_HIP_DIAG);
+  feed(252, DS5_ACT_TIMED_RUN);
+  feed(253, DS5_ACT_ARM_TELEOP, 0);
+  feed(254, DS5_ACT_PING_SENSORS);
+  feed(255, DS5_ACT_EMERGENCY_STOP);
+  feed(0, DS5_ACT_EMERGENCY_STOP);
+  feed(1, DS5_ACT_ARM_TELEOP, 0);
+  feed(2, DS5_ACT_ARM_TELEOP, 1);
+  feed(3, DS5_ACT_TIMED_RUN);
+  feed(4, DS5_ACT_READ_HIP_DIAG);
+  ASSERT_TRUE(rx.PopAppCommand(cmd));
+  EXPECT_EQ(cmd.cmd_id, DS5_ACT_EMERGENCY_STOP);
+  EXPECT_EQ(cmd.seq, 0U);
+  EXPECT_FALSE(rx.PopEmergencyStop(cmd));
+  EXPECT_EQ(rx.DroppedAppCommands(), 7U);
+  feed(5, DS5_ACT_ARM_TELEOP, 0);  // Fresh explicit release after stop dispatch.
+  for (const auto seq : {251, 254, 4, 5}) {
+    ASSERT_TRUE(rx.PopAppCommand(cmd));
+    EXPECT_EQ(cmd.seq, seq);
+  }
+  EXPECT_FALSE(rx.PopAppCommand(cmd));
+}
+
+TEST(Ds5TelemetryProtocolTest, OnlyCompleteCrcValidStopCanCancelQueuedRun) {
+  ds5_remote::Receiver rx;
+  const auto run = ds5_remote::Receiver::EncodeAppCommand(1, DS5_ACT_TIMED_RUN);
+  auto stop = ds5_remote::Receiver::EncodeAppCommand(2, DS5_ACT_EMERGENCY_STOP);
+  rx.FeedBytes(run.data(), run.size(), 1);
+  stop.back() ^= 1;
+  rx.FeedBytes(stop.data(), stop.size(), 2);
+  stop.back() ^= 1;
+  rx.FeedBytes(stop.data(), stop.size() - 1, 3);
+  ds5_app_cmd_frame_t cmd{};
+  EXPECT_FALSE(rx.PopEmergencyStop(cmd));
+  EXPECT_EQ(rx.CrcErrors(), 1U);
+  ASSERT_TRUE(rx.PopAppCommand(cmd));
+  EXPECT_EQ(cmd.cmd_id, DS5_ACT_TIMED_RUN);
+  rx.FeedByte(stop.back(), 4);
+  ASSERT_TRUE(rx.PopEmergencyStop(cmd));
+  EXPECT_EQ(cmd.seq, 2U);
+  EXPECT_EQ(rx.PendingAppCommands(), 0U);
+}
+
 TEST(Ds5TelemetryProtocolTest, TelemetryAndAckSerializationChecksumsMatch) {
   ds5_telemetry_frame_t tlm{};
   tlm.uptime_ms = 123456U;
@@ -219,3 +301,72 @@ TEST(Ds5TelemetryProtocolTest, CmdFrameCountIgnoresAppCmdsAndSnapshotUsesSafeEla
 }
 
 }  // namespace
+
+#include "ds5_remote/stand_preflight.hpp"
+#include "standup_monitor.hpp"
+#include <string>
+
+namespace {
+using PF = ds5_remote::StandPreflight;
+using Rx = ds5_remote::Receiver;
+std::string HexPF(const auto& bytes) {
+  const char* digits="0123456789abcdef";
+  std::string out;
+  for (auto b:bytes) {out+=digits[b>>4];out+=digits[b&15];}
+  return out;
+}
+auto PFReq() { return Rx::EncodeAppCommand(42,DS5_ACT_STAND_PREFLIGHT,1,{0x5678,0x1234,0,0}); }
+TEST(StandPreflight, GoldenFramesAndNoTeleop) {
+  Rx rx; ds5_app_cmd_frame_t c{}; auto bytes=PFReq();
+  ASSERT_EQ(HexPF(bytes),"a55a022a17017856341200000000000000000000000000000000a4fe");
+  rx.FeedBytes(bytes.data(),bytes.size(),1);
+  ASSERT_TRUE(rx.PopAppCommand(c)); EXPECT_TRUE(PF::Valid(c));
+  EXPECT_EQ(HexPF(PF::Encode(c,false,true,0,7)),"a55a832a1700000002510700000078563412000000009475");
+  EXPECT_EQ(HexPF(PF::Encode(c,false,true,10,7)),"a55a832a17040a000251070000007856341200000000f067");
+  EXPECT_EQ(HexPF(PF::Encode(c,false,true,13,7)),"a55a832a17040d0002510700000078563412000000006f0f");
+  EXPECT_EQ(HexPF(PF::Encode(c,true,true,0,7)),"a55a832a1701000002510700000078563412000000007665");
+  EXPECT_EQ(HexPF(PF::Encode(c,false,false,0,7)),"a55a832a170500000251070000007856341200000000fe26");
+  EXPECT_EQ(rx.Snapshot(2).cmd_frame_count,0U);EXPECT_FALSE(rx.Snapshot(2).enabled);
+  EXPECT_FALSE(rx.PopAppCommand(c));
+}
+TEST(StandPreflight, RejectsMalformedOrWrongOperationAndCorruptCRC) {
+  auto bytes=PFReq();ds5_app_cmd_frame_t c{};
+  for(int i=10;i<26;++i) {
+    auto bad=bytes; bad[i]=1; std::memcpy(&c,bad.data(),sizeof c);
+    EXPECT_FALSE(PF::Valid(c));EXPECT_EQ(PF::Encode(c,false,true,0,1)[5],3);
+  }
+  std::memcpy(&c,bytes.data(),sizeof c);c.arg_u8=0;EXPECT_FALSE(PF::Valid(c));
+  c.arg_u8=1;c.arg_i16[0]=c.arg_i16[1]=0;EXPECT_FALSE(PF::Valid(c));
+  c.arg_i16[0]=-1;c.arg_i16[1]=-2; EXPECT_EQ(PF::Nonce(c),0xfffeffffU);
+  const auto ack=PF::Encode(c,false,true,0,0xabcd8123U);
+  EXPECT_EQ(ack[10],0x23);EXPECT_EQ(ack[11],0x81);EXPECT_EQ(ack[12],0xcd);EXPECT_EQ(ack[13],0xab);
+  c.cmd_id=DS5_ACT_TIMED_RUN;EXPECT_FALSE(PF::Valid(c));
+  Rx rx; bytes[7]^=1;rx.FeedBytes(bytes.data(),bytes.size(),1); EXPECT_FALSE(rx.PopAppCommand(c));
+}
+TEST(StandPreflight, QueryNeverDisplacesNormalCommandsAndStopWins) {
+  Rx rx;ds5_app_cmd_frame_t c{};const auto pf=PFReq();
+  for(unsigned i=0;i<Rx::kAppCmdQueueCapacity;i++) {
+    const auto q=Rx::EncodeAppCommand(i,DS5_ACT_PING_SENSORS);
+    rx.FeedBytes(q.data(),q.size(),0);rx.FeedBytes(pf.data(),pf.size(),0);
+  }
+  for(unsigned i=0;i<Rx::kAppCmdQueueCapacity;i++) {
+    ASSERT_TRUE(rx.PopAppCommand(c));EXPECT_EQ(c.cmd_id,DS5_ACT_PING_SENSORS);EXPECT_EQ(c.seq,i);
+  }
+  const auto stop=Rx::EncodeAppCommand(99,DS5_ACT_EMERGENCY_STOP);
+  rx.FeedBytes(stop.data(),stop.size(),1);rx.FeedBytes(pf.data(),pf.size(),2);
+  ASSERT_TRUE(rx.PopAppCommand(c)); EXPECT_EQ(c.cmd_id,DS5_ACT_EMERGENCY_STOP);
+  EXPECT_FALSE(rx.PopAppCommand(c));
+}
+TEST(StandPreflight, RepeatedReadsDoNotQualifyNewRoundsOrExtendFreshness) {
+  mc02_rl::StartWindow window;mc02_rl::HipRoutes routes{1,1,1,1};
+  const auto bytes=PFReq();ds5_app_cmd_frame_t c{};std::memcpy(&c,bytes.data(),sizeof c);
+  const auto probe=[&](unsigned now,unsigned cfg){return PF::Encode(c,false,true,
+    window.Ready(now,cfg)?0:static_cast<std::uint8_t>(control::RlFault::kStartFeedback),cfg);};
+  for(unsigned i=1;i<=3;i++) {
+    window.Observe(2*i,7,{i,i,i,i},routes,{},true);
+    for(int j=0;j<5;j++) EXPECT_EQ(probe(2*i,7)[5],i==3?0:4);
+    EXPECT_EQ(window.Rounds(),i);
+  }
+  EXPECT_EQ(probe(6,8)[5],4);EXPECT_EQ(probe(13,7)[5],4);
+}
+} // namespace

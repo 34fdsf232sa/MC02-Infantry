@@ -49,7 +49,8 @@ CanPayload EncodeCommand(const MitCommand& cmd, const MitRange& range) {
 }
 
 bool DecodeFeedback(const CanPayload& d, const MitRange& range, MitFeedback& out) {
-  if (!range.Valid()) {
+  if (!range.Valid() || IsXiaomiHeartbeatFrame(d) || IsXiaomiSetupFrame(d) ||
+      IsSuspectMotorReply(d)) {
     return false;
   }
   const auto p = static_cast<std::uint16_t>((d[1] << 8) | d[2]);

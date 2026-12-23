@@ -1,0 +1,6 @@
+ELF: bsp/mc02/build/20261223-bus-isolation-p2/MC02.elf
+PREBUILT: bsp/mc02/prebuilt/v6.3/MC02_p2_stand6_safe.elf
+SHA256: 513f17fafe338f31b5dd51a6e719bb308e41bb2e3f76fb45d32dae1bc95d2712
+PROFILE: MC02_BOOT_SAFE_PROFILE=2 (stand6_safe), Release, gcc-arm-none-eabi 14.2.1 + Ninja
+MEMORY: DTCMRAM 118632/131072 (90.51%), RAM_D1 309184/327680 (94.36%), FLASH 832832/1048576 (79.43%)
+SIZE: text=829632 data=3196 bss=424648 dec=1257476

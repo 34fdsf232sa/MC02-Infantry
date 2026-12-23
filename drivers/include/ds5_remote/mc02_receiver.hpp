@@ -99,8 +99,21 @@ class Receiver {
     return s;
   }
 
+  bool PopEmergencyStop(ds5_app_cmd_frame_t& out) {
+    if (!stop_pending_) return false;
+    out = stop_cmd_;
+    stop_pending_ = false;
+    return true;
+  }
+
   bool PopAppCommand(ds5_app_cmd_frame_t& out) {
+    if (PopEmergencyStop(out)) return true;
     if (cmd_q_count_ == 0) {
+      if (preflight_pending_) {
+        out = preflight_cmd_;
+        preflight_pending_ = false;
+        return true;
+      }
       return false;
     }
     out = cmd_queue_[cmd_q_head_];
@@ -109,7 +122,7 @@ class Receiver {
     return true;
   }
 
-  std::size_t PendingAppCommands() const { return cmd_q_count_; }
+  std::size_t PendingAppCommands() const { return cmd_q_count_ + stop_pending_ + preflight_pending_; }
 
   static std::array<std::uint8_t, sizeof(ds5_cli_rx_frame_t)> EncodeCliRx(
       std::uint8_t seq, const std::uint8_t* data, std::size_t len) {
@@ -246,7 +259,40 @@ class Receiver {
     len_ = 0;
   }
 
+  static bool IsRunControl(const ds5_app_cmd_frame_t& cmd) {
+    // ARM(0) also clears the emergency latch. Never replay an old release.
+    return cmd.cmd_id == DS5_ACT_ARM_TELEOP || cmd.cmd_id == DS5_ACT_TIMED_RUN;
+  }
+
   void PushAppCmd(const ds5_app_cmd_frame_t& cmd) {
+    // Keep one low-priority query outside the command FIFO. Never evict control frames.
+    if (cmd.cmd_id == DS5_ACT_STAND_PREFLIGHT) {
+      if (stop_pending_ || preflight_pending_) ++dropped_app_cmds_;
+      if (!stop_pending_) { preflight_cmd_ = cmd; preflight_pending_ = true; }
+      return;
+    }
+    if (cmd.cmd_id == DS5_ACT_EMERGENCY_STOP) {
+      if (preflight_pending_) { ++dropped_app_cmds_; preflight_pending_ = false; }
+      // Coalesce a burst into one stop, retaining the latest request for its ACK.
+      if (stop_pending_) ++dropped_app_cmds_;
+      stop_cmd_ = cmd;
+      stop_pending_ = true;
+      std::size_t kept = 0;
+      for (std::size_t i = 0; i < cmd_q_count_; ++i) {
+        const auto& queued = cmd_queue_[(cmd_q_head_ + i) % kAppCmdQueueCapacity];
+        if (IsRunControl(queued)) {
+          ++dropped_app_cmds_;
+        } else {
+          cmd_queue_[(cmd_q_head_ + kept++) % kAppCmdQueueCapacity] = queued;
+        }
+      }
+      cmd_q_count_ = kept;
+      return;
+    }
+    if (stop_pending_ && IsRunControl(cmd)) {
+      ++dropped_app_cmds_;
+      return;
+    }
     if (cmd_q_count_ == kAppCmdQueueCapacity) {
       cmd_q_head_ = (cmd_q_head_ + 1U) % kAppCmdQueueCapacity;
       --cmd_q_count_;
@@ -310,6 +356,10 @@ class Receiver {
   ds5_cmd_frame_t last_frame_{};
   std::uint32_t last_rx_ms_ = 0;
   bool has_frame_ = false;
+  ds5_app_cmd_frame_t stop_cmd_{};
+  bool stop_pending_ = false;
+  ds5_app_cmd_frame_t preflight_cmd_{};
+  bool preflight_pending_ = false;
   std::array<ds5_app_cmd_frame_t, kAppCmdQueueCapacity> cmd_queue_{};
   std::size_t cmd_q_head_ = 0;
   std::size_t cmd_q_count_ = 0;

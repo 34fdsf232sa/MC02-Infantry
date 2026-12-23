@@ -1,0 +1,15 @@
+ELF: bsp/mc02/build/20261223-bus-isolation-p2/MC02.elf
+SHA256: 513f17fafe338f31b5dd51a6e719bb308e41bb2e3f76fb45d32dae1bc95d2712
+IMU_OFFSET: 0x3278
+[1] Discovery hip TX buses: [0]
+[2] Mask after stray-only RX: 0x00 (expected 0x00), bad_tx=0
+[3] 20s isolated run: hip_tx_buses=[0] wheel_tx_buses=[]
+[3] hip_rx={5: 625, 3: 625, 4: 625, 2: 625}
+[3] wheel_rx={2: 10000, 4: 10000, 5: 10000}
+[3] tx_200=0 tx_1ff=0 min_mask=0x3f
+[4] Stop/Disable frames: zero_0x200_bus1=0 zero_0x1FF_bus1=0 bad_stop=0
+PASS: Unicorn Thumb-2 ELF instruction-level bus isolation verified
+[5] Timed run command ACK: None
+[5] Active->ESTOP: zero_0x200_bus1=0 zero_0x1FF_bus1=0 hip_disable_bus0=0 bad_any=0
+[5] StartPacedDisable: zero_0x200_bus1=2 zero_0x1FF_bus1=2 bad_any=0
+PASS: StartPacedDisable emits both 0x200 zero and 0x1FF zero strictly on FDCAN2 (bus 1)

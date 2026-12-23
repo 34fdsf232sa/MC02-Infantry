@@ -8,6 +8,17 @@
 namespace mc02_rl {
 namespace {
 
+void EnableDwtCycleCounter() {
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  // Cortex-M7 may boot with DWT locked, so unlock before enabling CYCCNT.
+  DWT->LAR = 0xC5ACCE55UL;
+  __DSB();
+  __ISB();
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+  __DSB();
+  __ISB();
+}
+
 std::uint32_t CyclesToUs(std::uint32_t cycles) {
   const std::uint32_t mhz = SystemCoreClock / 1000000UL;
   if (mhz == 0U) {
@@ -19,6 +30,7 @@ std::uint32_t CyclesToUs(std::uint32_t cycles) {
 }  // namespace
 
 bool RlPolicyRunner::Init() {
+  EnableDwtCycleCounter();
   chassis_stats_ = PolicyStats{};
   chassis_stats_.initialized = true;
   full_stats_ = PolicyStats{};
@@ -90,6 +102,10 @@ bool RlPolicyRunner::Infer(control::RlModelKind kind, const float* obs, std::siz
     return false;
   }
 
+  if ((CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk) == 0U ||
+      (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U) {
+    EnableDwtCycleCounter();
+  }
   const std::uint32_t c0 = DWT->CYCCNT;
   const bool ok = control::InferW8A16Actor(*weights, obs, obs_dim, action_out);
   const std::uint32_t dt_us = CyclesToUs(DWT->CYCCNT - c0);

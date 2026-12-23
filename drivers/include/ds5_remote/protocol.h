@@ -78,6 +78,12 @@ enum {
   DS5_ACT_TIMED_RUN = 0x0D,            // arg_i16[0]=时长ms(500..15000), arg_f32=[vx, wz, dz]
   DS5_ACT_RUN_BENCHMARK = 0x0E,        // arg_i16[0]=迭代次数(10..500)，返回 [min_us, avg_us, max_us, 0]
   DS5_ACT_SET_STANDUP_MODE = 0x0F,     // arg_u8 = 0..4 (control::StandupMode)
+  DS5_ACT_ZERO_HIPS_FLOOR = 0x12,     // arg_u8 0 check, 1 validate/persist, 2 read HZC1. Other arguments zero.
+  DS5_ACT_READ_HIP_DIAG = 0x13,       // 0..3 hips, 4..7 raw, 8..34 CAN, 35..38 heartbeat, 39..56 clear-TX/errors/queues, 57..60 SETUP count/time/raw-count.
+  DS5_ACT_ZERO_HIPS_MEASURED = 0x14,  // 0/1 measured preview/apply [Lx,Lz,Rx,Rz]mm; 2/3 vertical-shin preview/apply, integerargs0. RAM offsets.
+  DS5_ACT_CLEAR_HIP_ERROR = 0x15,     // arg_u8 LF/LR/RF/RR index0..3, disabled only; queue standard MIT0xFB.
+  DS5_ACT_SET_IDLE_HIP_POLL = 0x16,   // Disabled diagnostic lease: mask0..15, arg_i16 duration1..30000ms, interval8..1000ms. Restores default on expiry/stop.
+  DS5_ACT_STAND_PREFLIGHT = 0x17,   // V1 read-only P2 snapshot, see stand_preflight.hpp. No arm or lease.
 
   // Pico 2 W 本地处理的桥接管理命令 (0x20..0x2F)
   DS5_ACT_PICO_RUMBLE_LED_TEST = 0x20, // arg_i16 = [r, g, b, rumble]，测试当前配对手柄灯条与震动
@@ -95,6 +101,28 @@ enum {
   DS5_ACK_ERR_NOT_STATIONARY = 0x04,  // 校准期间检测到机体晃动
   DS5_ACK_ERR_UNSUPPORTED = 0x05      // 未知命令或执行失败
 };
+
+// 0x12 ACK detail_u32. The first four groups use i = LF, LR, RF, RR (0..3).
+#define DS5_FLOOR_MISSING(i)       (1u << (i))
+#define DS5_FLOOR_INVALID(i)       (1u << (4u + (i)))
+#define DS5_FLOOR_TURN(i)          (1u << (8u + (i)))
+#define DS5_FLOOR_UNSTABLE(i)      (1u << (12u + (i)))
+#define DS5_FLOOR_IMU              (1u << 16)
+#define DS5_FLOOR_MOTION           (1u << 17)
+#define DS5_FLOOR_SUPPORT          (1u << 18)
+#define DS5_FLOOR_REFERENCE        (1u << 19)
+#define DS5_FLOOR_CLOSURE          (1u << 20)
+#define DS5_FLOOR_SIGN             (1u << 21)
+#define DS5_FLOOR_IDENTITY         (1u << 22)
+#define DS5_FLOOR_MAP              (1u << 23)
+#define DS5_FLOOR_BUSY             (1u << 24)
+#define DS5_FLOOR_CHANGED          (1u << 25)
+#define DS5_FLOOR_ARGUMENT         (1u << 26)
+#define DS5_FLOOR_DEADLINE         (1u << 27)
+#define DS5_FLOOR_NO_RECORD        (1u << 28)
+#define DS5_FLOOR_READBACK         (1u << 29)
+#define DS5_FLOOR_UNCERTAIN        (1u << 30)
+#define DS5_FLOOR_INTERNAL         (1u << 31)
 
 // 0x82 status_flags 位定义
 enum {
