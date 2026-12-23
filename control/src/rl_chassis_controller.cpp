@@ -711,7 +711,7 @@ RlChassisOutput RlChassisController::StepRlUnified(const RlChassisState& state,
   const float dh_scale = Clamp(1.0f - 2.4f * dh, 0.70f, 1.30f);
   const float scale = Clamp(Sanitize(params_.torque_scale), 0.0f, 1.0f);
 
-  const float kd = params_.hip_kd * (0.24f + 0.76f * s * s * s);
+  const float kd = params_.hip_kd;
   const float lift = 5.0f + 14.0f * Unit(u / 0.18f);
   const float release_blend = Unit(10.0f * s - 9.0f);
 

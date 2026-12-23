@@ -290,7 +290,7 @@ TEST(RlChassisController, Route1UnifiedHeadlessCrouchRampCommandHoldAndWheelAssi
   EXPECT_EQ(out0.mode, control::RlMode::kSoftStart);
   EXPECT_FALSE(out0.force_pure_torque);
   EXPECT_TRUE(out0.policy_updated);
-  EXPECT_NEAR(out0.hip_kd, 2.6f * 0.24f * 0.5f, 1e-4f);
+  EXPECT_NEAR(out0.hip_kd, 2.6f * 0.5f, 1e-4f);
   EXPECT_NEAR(out0.tau_hip_ff[0], params.hip_ff[0] * 0.35f * 0.5f, 1e-3f);
 
   // 运行 700 拍 = 1.40 s，经历 crouch_ramp (0.90s)、command hold (1.20s) 与 wheel assist fade (1.40s)
