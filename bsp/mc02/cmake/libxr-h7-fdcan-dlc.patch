@@ -1,9 +1,289 @@
 diff --git a/driver/st/stm32_canfd.cpp b/driver/st/stm32_canfd.cpp
-index f8cb65a..fbb6386 100644
 --- a/driver/st/stm32_canfd.cpp
 +++ b/driver/st/stm32_canfd.cpp
-@@ -46,8 +46,9 @@ static inline uint32_t BytesToDlc(uint32_t n)
- {
+@@ -4,4 +4,281 @@
+ 
+ using namespace LibXR;
++
++struct Mc02FdcanDiag
++{
++  uint32_t rx_ok, rx_fail;
++  uint32_t fifo0_full, fifo0_lost, fifo1_full, fifo1_lost;
++  uint32_t tx_submitted, tx_complete, tx_add_fail;
++  uint32_t rx006[4], submitted[4], completed[4];  // IDs 2..5
++  uint32_t cel_total, hal_errors, status_events, bus_off_count;
++  uint32_t callback_ecr, callback_psr, last_error_ecr, last_error_psr;
++  uint32_t outstanding;
++  uint8_t tx_id[32];
++  uint32_t clear_slots;
++  uint32_t clear_submitted[4], clear_completed[4];
++};
++
++extern "C" {
++Mc02FdcanDiag mc02_fdcan_diag[STM32_FDCAN_NUMBER]{};
++std::atomic<std::uint32_t> mc02_fdcan_recovery_mask{0U};
++}
++
++static FDCAN_GlobalTypeDef* const ports[] = {FDCAN1, FDCAN2, FDCAN3};
++
++extern "C" int mc02_fdcan_tx_idle(uint32_t bus)
++{
++  if (bus >= STM32_FDCAN_NUMBER || !STM32CANFD::map[bus]) return 0;
++  const auto* port = ports[bus];
++  const uint32_t capacity = (port->TXBC & FDCAN_TXBC_TFQS) >> FDCAN_TXBC_TFQS_Pos;
++  const auto& can = *STM32CANFD::map[bus];
++  const uint32_t mask = __get_PRIMASK();
++  __disable_irq();
++  const bool idle = !can.RecoveryPending() &&
++      !can.tx_lock_.load(std::memory_order_acquire) &&
++      !can.tx_classic_retry_valid_ && !can.tx_fd_retry_valid_ &&
++      !can.tx_queue_.Size() && !can.tx_fd_queue_.Size() && capacity &&
++      (port->TXFQS & FDCAN_TXFQS_TFFL) == capacity && port->TXBRP == 0U;
++  __set_PRIMASK(mask);
++  return idle;
++}
++
++extern "C" std::uint32_t mc02_fdcan_recovery_pending_mask()
++{
++  return mc02_fdcan_recovery_mask.load(std::memory_order_acquire);
++}
++
++extern "C" int mc02_fdcan_recover_bus(std::uint32_t bus)
++{
++  if (bus >= STM32_FDCAN_NUMBER || !STM32CANFD::map[bus]) return 0;
++  return STM32CANFD::map[bus]->RecoverFast() == ErrorCode::OK ? 1 : 0;
++}
++
++// Unmatched extended frames can reach FIFO0 even when standard frames use FIFO1.
++static void EnableRxNotifications(FDCAN_HandleTypeDef* hcan)
++{
++  if (hcan->Init.RxFifo0ElmtsNbr != 0U)
++  {
++    HAL_FDCAN_ActivateNotification(hcan, FDCAN_IT_RX_FIFO0_NEW_MESSAGE |
++        FDCAN_IT_RX_FIFO0_FULL | FDCAN_IT_RX_FIFO0_MESSAGE_LOST, 0);
++  }
++  if (hcan->Init.RxFifo1ElmtsNbr != 0U)
++  {
++    HAL_FDCAN_ActivateNotification(hcan, FDCAN_IT_RX_FIFO1_NEW_MESSAGE |
++        FDCAN_IT_RX_FIFO1_FULL | FDCAN_IT_RX_FIFO1_MESSAGE_LOST, 0);
++  }
++}
++
++// Preserve read-to-clear evidence across polling and error interrupts.
++static void RecordErrors(Mc02FdcanDiag& d, uint32_t ecr, uint32_t psr)
++{
++  const uint32_t cel = (ecr & FDCAN_ECR_CEL) >> FDCAN_ECR_CEL_Pos;
++  d.cel_total += cel;
++  const uint32_t lec = psr & FDCAN_PSR_LEC;
++  const uint32_t dlec = (psr & FDCAN_PSR_DLEC) >> FDCAN_PSR_DLEC_Pos;
++  if (cel || (lec && lec < 7) || (dlec && dlec < 7))
++  {
++    d.last_error_ecr = ecr;
++    d.last_error_psr = psr;
++  }
++}
++
++extern "C" int mc02_fdcan_error_snapshot(uint32_t bus, uint32_t out[2])
++{
++  if (!out || bus >= STM32_FDCAN_NUMBER || !STM32CANFD::map[bus]) return 0;
++  const uint32_t mask = __get_PRIMASK();
++  __disable_irq();
++  out[0] = mc02_fdcan_diag[bus].cel_total;
++  out[1] = mc02_fdcan_diag[bus].hal_errors;
++  __set_PRIMASK(mask);
++  return 1;
++}
++
++// Task snapshots. ECR.CEL and PSR error history have read side effects on H7.
++extern "C" int mc02_fdcan_snapshot(uint32_t bus, uint32_t out[17])
++{
++  if (!out || bus >= STM32_FDCAN_NUMBER || !STM32CANFD::map[bus]) return 0;
++  auto& d = mc02_fdcan_diag[bus];
++  const auto* port = ports[bus];
++  const uint32_t mask = __get_PRIMASK();
++  __disable_irq();
++  out[0] = d.rx_ok;
++  out[1] = d.rx_fail;
++  out[2] = d.fifo0_full;
++  out[3] = d.fifo0_lost;
++  out[4] = d.fifo1_full;
++  out[5] = d.fifo1_lost;
++  out[6] = d.tx_submitted;
++  out[7] = d.tx_complete;
++  out[8] = d.tx_add_fail;
++  out[9] = port->TXBRP;
++  out[10] = port->TXFQS;
++  out[11] = port->ECR;
++  out[12] = port->PSR;
++  RecordErrors(d, out[11], out[12]);
++  for (unsigned i = 0; i < 4; ++i) out[13 + i] = d.rx006[i];
++  __set_PRIMASK(mask);
++  return 1;
++}
++
++extern "C" int mc02_fdcan_tx_snapshot(uint32_t bus, uint32_t out[8])
++{
++  if (!out || bus >= STM32_FDCAN_NUMBER || !STM32CANFD::map[bus]) return 0;
++  const auto& d = mc02_fdcan_diag[bus];
++  const uint32_t mask = __get_PRIMASK();
++  __disable_irq();
++  for (unsigned i = 0; i < 4; ++i)
++  {
++    out[i] = d.submitted[i];
++    out[4 + i] = d.completed[i];
++  }
++  __set_PRIMASK(mask);
++  return 1;
++}
++
++extern "C" int mc02_fdcan_clear_snapshot(uint32_t bus, uint32_t out[8])
++{
++  if (!out || bus >= STM32_FDCAN_NUMBER || !STM32CANFD::map[bus]) return 0;
++  const auto& d = mc02_fdcan_diag[bus];
++  const uint32_t mask = __get_PRIMASK();
++  __disable_irq();
++  for (unsigned i = 0; i < 4; ++i)
++  {
++    out[i] = d.clear_submitted[i];
++    out[4 + i] = d.clear_completed[i];
++  }
++  __set_PRIMASK(mask);
++  return 1;
++}
++
++// MPMC sizes are approximate and exclude retry packs and the hardware FIFO.
++extern "C" int mc02_fdcan_misc_snapshot(uint32_t bus, uint32_t out[8])
++{
++  if (!out || bus >= STM32_FDCAN_NUMBER || !STM32CANFD::map[bus]) return 0;
++  const auto& d = mc02_fdcan_diag[bus];
++  const auto& can = *STM32CANFD::map[bus];
++  const uint32_t mask = __get_PRIMASK();
++  __disable_irq();
++  out[0] = d.last_error_ecr;
++  out[1] = d.last_error_psr;
++  out[2] = d.status_events;
++  out[3] = d.bus_off_count;
++  out[4] = can.tx_classic_retry_valid_;
++  out[5] = can.tx_fd_retry_valid_;
++  out[6] = can.tx_queue_.Size();
++  out[7] = can.tx_fd_queue_.Size();
++  __set_PRIMASK(mask);
++  return 1;
++}
++
++// TxService owns tx_lock_ across both retirement and submission. TXBTO bits
++// persist until slot reuse. Count each tracked request only once, even when
++// FIFO-empty runs before TX-complete or multiple completions share one IRQ.
++static void RetireTransmissions(Mc02FdcanDiag& d, FDCAN_GlobalTypeDef* port)
++{
++  uint32_t done = d.outstanding & port->TXBTO;
++  const uint32_t clear_done = d.clear_slots & done;
++  d.clear_slots &= ~done;
++  d.outstanding &= ~done;
++  while (done)
++  {
++    const unsigned slot = __builtin_ctz(done);
++    const uint8_t id = d.tx_id[slot];
++    if (id >= 2 && id <= 5)
++    {
++      ++d.completed[id - 2];
++      if (clear_done & (1U << slot)) ++d.clear_completed[id - 2];
++    }
++    ++d.tx_complete;
++    done &= done - 1U;
++  }
++}
++
++static bool SubmitFrame(Mc02FdcanDiag& d, FDCAN_HandleTypeDef* hcan,
++                        FDCAN_TxHeaderTypeDef& hdr, uint8_t* data)
++{
++  if (HAL_FDCAN_AddMessageToTxFifoQ(hcan, &hdr, data) != HAL_OK)
++  {
++    ++d.tx_add_fail;
++    return false;
++  }
++  const uint32_t bit = hcan->LatestTxFifoQRequest;
++  const uint32_t id = hdr.IdType == FDCAN_STANDARD_ID && hdr.TxFrameType == FDCAN_DATA_FRAME
++                          ? hdr.Identifier : 0U;
++  const uint8_t hip = id >= 2 && id <= 5 ? static_cast<uint8_t>(id) : 0U;
++  d.tx_id[__builtin_ctz(bit)] = hip;
++  d.outstanding |= bit;
++  d.clear_slots &= ~bit;  // Replace the classification on every slot reuse.
++  if (hip)
++  {
++    ++d.submitted[hip - 2];
++    if (hdr.FDFormat == FDCAN_CLASSIC_CAN && hdr.DataLength == FDCAN_DLC_BYTES_8 &&
++        data[0] == 0xFF && data[1] == 0xFF && data[2] == 0xFF && data[3] == 0xFF &&
++        data[4] == 0xFF && data[5] == 0xFF && data[6] == 0xFF && data[7] == 0xFB)
++    {
++      d.clear_slots |= bit;
++      ++d.clear_submitted[hip - 2];
++    }
++  }
++  ++d.tx_submitted;
++  return true;
++}
++
++ErrorCode STM32CANFD::RecoverFast()
++{
++  recovery_pending_.store(true, std::memory_order_release);
++  bool expected = false;
++  if (!recovery_active_.compare_exchange_strong(
++          expected, true, std::memory_order_acq_rel, std::memory_order_acquire)) {
++    return ErrorCode::FAILED;
++  }
++
++  for (unsigned spin = 0; tx_lock_.load(std::memory_order_acquire) != 0U && spin < 200U;
++       ++spin) {
++    __NOP();
++  }
++  if (tx_lock_.load(std::memory_order_acquire) != 0U) {
++    recovery_active_.store(false, std::memory_order_release);
++    return ErrorCode::FAILED;
++  }
++
++  HAL_FDCAN_DeactivateNotification(
++      hcan_, FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_RX_FIFO0_FULL |
++          FDCAN_IT_RX_FIFO0_MESSAGE_LOST | FDCAN_IT_RX_FIFO1_NEW_MESSAGE |
++          FDCAN_IT_RX_FIFO1_FULL | FDCAN_IT_RX_FIFO1_MESSAGE_LOST |
++          FDCAN_IT_ERROR_PASSIVE | FDCAN_IT_ERROR_WARNING | FDCAN_IT_BUS_OFF |
++          FDCAN_IT_TX_FIFO_EMPTY | FDCAN_IT_TX_COMPLETE);
++  HAL_FDCAN_AbortTxRequest(hcan_, 0xFFFFFFFFU);
++  HAL_FDCAN_Stop(hcan_);
++
++  ClassicPack classic{};
++  while (tx_queue_.Pop(classic) == ErrorCode::OK) {}
++  FDPack fd{};
++  while (tx_fd_queue_.Pop(fd) == ErrorCode::OK) {}
++  tx_classic_retry_valid_ = false;
++  tx_fd_retry_valid_ = false;
++  tx_pend_.store(0U, std::memory_order_release);
++  tx_lock_.store(0U, std::memory_order_release);
++
++  auto& d = mc02_fdcan_diag[id_];
++  d.outstanding = 0U;
++  d.clear_slots = 0U;
++
++  if (HAL_FDCAN_Start(hcan_) != HAL_OK) {
++    recovery_active_.store(false, std::memory_order_release);
++    return ErrorCode::FAILED;
++  }
++  EnableRxNotifications(hcan_);
++  HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_ERROR_PASSIVE, 0);
++  HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_ERROR_WARNING, 0);
++  HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_BUS_OFF, 0);
++  HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_TX_FIFO_EMPTY, 0);
++  HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_TX_COMPLETE, 0xFFFFFFFFU);
++
++  recovery_active_.store(false, std::memory_order_release);
++  recovery_pending_.store(false, std::memory_order_release);
++  mc02_fdcan_recovery_mask.fetch_and(
++      ~(1U << static_cast<unsigned>(id_)), std::memory_order_acq_rel);
++  return ErrorCode::OK;
++}
+ 
+ STM32CANFD* STM32CANFD::map[STM32_FDCAN_NUMBER] = {nullptr};
+@@ -47,6 +253,7 @@
    if (n <= 8U)
    {
 -    return n;
@@ -13,9 +293,7 @@ index f8cb65a..fbb6386 100644
 +  }
    if (n <= 12U)
    {
-     return FDCAN_DLC_BYTES_12;
-@@ -78,8 +79,8 @@ static inline uint32_t BytesToDlc(uint32_t n)
- static inline uint32_t DlcToBytes(uint32_t dlc)
+@@ -79,6 +286,6 @@
  {
    if (dlc <= FDCAN_DLC_BYTES_8)
 -  {  // 0..8 → 0..8
@@ -24,4 +302,214 @@ index f8cb65a..fbb6386 100644
 +    return dlc / (FDCAN_DLC_BYTES_8 / 8U);
    }
    else if (dlc == FDCAN_DLC_BYTES_12)
+@@ -219,24 +426,24 @@
+   }
+ 
+-  can_filter.IdType = FDCAN_EXTENDED_ID;
+-
+-  if (HAL_FDCAN_ConfigFilter(hcan_, &can_filter) != HAL_OK)
++#if defined(STM32H7)
++  // H7 places RX FIFO0 immediately after the allocated extended filters.
++  // Configuring filter 0 when none are reserved would overwrite FIFO0 RAM.
++  if (hcan_->Init.ExtFiltersNbr != 0U)
++#endif
++  {
++    can_filter.IdType = FDCAN_EXTENDED_ID;
++
++    if (HAL_FDCAN_ConfigFilter(hcan_, &can_filter) != HAL_OK)
++    {
++      return ErrorCode::FAILED;
++    }
++  }
++
++  if (HAL_FDCAN_Start(hcan_) != HAL_OK)
    {
+     return ErrorCode::FAILED;
+   }
+ 
+-  if (HAL_FDCAN_Start(hcan_) != HAL_OK)
+-  {
+-    return ErrorCode::FAILED;
+-  }
+-
+-  if (can_filter.FilterConfig == FDCAN_FILTER_TO_RXFIFO0)
+-  {
+-    HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0);
+-  }
+-  else
+-  {
+-    HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_RX_FIFO1_NEW_MESSAGE, 0);
+-  }
++  EnableRxNotifications(hcan_);
+ 
+   HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_ERROR_PASSIVE, 0);
+@@ -594,6 +801,5 @@
+   HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_ERROR_WARNING, 0);
+   HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_BUS_OFF, 0);
+-  HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0);
+-  HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_RX_FIFO1_NEW_MESSAGE, 0);
++  EnableRxNotifications(hcan_);
+   HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_TX_FIFO_EMPTY, 0);
+   HAL_FDCAN_ActivateNotification(hcan_, FDCAN_IT_TX_COMPLETE, 0xFFFFFFFF);
+@@ -644,4 +850,13 @@
+       HAL_OK)
+   {
++    auto& d = mc02_fdcan_diag[id_];
++    ++d.rx_ok;
++    const auto& h = rx_buff_.header;
++    if (h.FDFormat == FDCAN_CLASSIC_CAN && h.IdType == FDCAN_STANDARD_ID &&
++        h.RxFrameType == FDCAN_DATA_FRAME && h.Identifier == 0x006U && h.DataLength != 0U)
++    {
++      const uint32_t id = rx_buff_.pack_fd.data[0] & 0x0FU;
++      if (id >= 2 && id <= 5) ++d.rx006[id - 2];
++    }
+     if (rx_buff_.header.FDFormat == FDCAN_FD_CAN)
+     {
+@@ -702,4 +917,8 @@
+     }
+   }
++  else
++  {
++    ++mc02_fdcan_diag[id_].rx_fail;
++  }
+ }
+ 
+@@ -724,6 +943,8 @@
+     tx_pend_.store(0u, std::memory_order_release);
+ 
++    auto& diag = mc02_fdcan_diag[id_];
+     while (HardwareTxQueueEmptySize() != 0u)
+     {
++      RetireTransmissions(diag, hcan_->Instance);
+       // 保留原有 FD 优先发送策略。
+       // Preserve the existing FD-priority TX policy.
+@@ -744,5 +965,5 @@
+         BuildTxHeader(pfd, hdr);
+ 
+-        if (HAL_FDCAN_AddMessageToTxFifoQ(hcan_, &hdr, pfd.data) != HAL_OK)
++        if (!SubmitFrame(diag, hcan_, hdr, pfd.data))
+         {
+           tx_fd_retry_pack_ = pfd;
+@@ -770,5 +991,5 @@
+         BuildTxHeader(pc, hdr);
+ 
+-        if (HAL_FDCAN_AddMessageToTxFifoQ(hcan_, &hdr, pc.data) != HAL_OK)
++        if (!SubmitFrame(diag, hcan_, hdr, pc.data))
+         {
+           tx_classic_retry_pack_ = pc;
+@@ -802,5 +1023,15 @@
+ {
+   FDCAN_ProtocolStatusTypeDef protocol_status = {};
+-  HAL_FDCAN_GetProtocolStatus(hcan_, &protocol_status);
++  auto& d = mc02_fdcan_diag[id_];
++  d.status_events |= error_status_its;
++  d.callback_ecr = hcan_->Instance->ECR;
++  d.callback_psr = hcan_->Instance->PSR;
++  RecordErrors(d, d.callback_ecr, d.callback_psr);
++  // Decode the same PSR sample for LibXR; a second read would lose LEC/DLEC.
++  protocol_status.BusOff = (d.callback_psr & FDCAN_PSR_BO) != 0U;
++  protocol_status.ErrorPassive = (d.callback_psr & FDCAN_PSR_EP) != 0U;
++  protocol_status.Warning = (d.callback_psr & FDCAN_PSR_EW) != 0U;
++  protocol_status.LastErrorCode = d.callback_psr & FDCAN_PSR_LEC;
++  protocol_status.DataLastErrorCode = (d.callback_psr & FDCAN_PSR_DLEC) >> FDCAN_PSR_DLEC_Pos;
+ 
+ #ifdef FDCAN_IT_BUS_OFF
+@@ -816,4 +1047,8 @@
+   if ((error_status_its & FDCAN_IT_BUS_OFF) != 0u && protocol_status.BusOff != 0u)
+   {
++    ++d.bus_off_count;
++    mc02_fdcan_recovery_mask.fetch_or(
++        1U << static_cast<unsigned>(id_), std::memory_order_release);
++    recovery_pending_.store(true, std::memory_order_release);
+     CLEAR_BIT(hcan_->Instance->CCCR, FDCAN_CCCR_INIT);
+   }
+@@ -877,22 +1109,15 @@
+   }
+ 
+-  FDCAN_ErrorCountersTypeDef counters{};
+-  if (HAL_FDCAN_GetErrorCounters(hcan_, &counters) != HAL_OK)
+-  {
+-    return ErrorCode::FAILED;
+-  }
+-
+-  FDCAN_ProtocolStatusTypeDef proto{};
+-  if (HAL_FDCAN_GetProtocolStatus(hcan_, &proto) != HAL_OK)
+-  {
+-    return ErrorCode::FAILED;
+-  }
+-
+-  state.tx_error_counter = counters.TxErrorCnt;
+-  state.rx_error_counter = counters.RxErrorCnt;
+-
+-  state.bus_off = (proto.BusOff != 0u);
+-  state.error_passive = (proto.ErrorPassive != 0u);
+-  state.error_warning = (proto.Warning != 0u);
++  const uint32_t mask = __get_PRIMASK();
++  __disable_irq();
++  const uint32_t ecr = hcan_->Instance->ECR;
++  const uint32_t psr = hcan_->Instance->PSR;
++  RecordErrors(mc02_fdcan_diag[id_], ecr, psr);
++  __set_PRIMASK(mask);
++  state.tx_error_counter = (ecr & FDCAN_ECR_TEC) >> FDCAN_ECR_TEC_Pos;
++  state.rx_error_counter = (ecr & FDCAN_ECR_REC) >> FDCAN_ECR_REC_Pos;
++  state.bus_off = (psr & FDCAN_PSR_BO) != 0U;
++  state.error_passive = (psr & FDCAN_PSR_EP) != 0U;
++  state.error_warning = (psr & FDCAN_PSR_EW) != 0U;
+ 
+   return ErrorCode::OK;
+@@ -901,4 +1126,9 @@
+ extern "C" void HAL_FDCAN_ErrorCallback(FDCAN_HandleTypeDef* hcan)
+ {
++  auto& d = mc02_fdcan_diag[STM32_FDCAN_GetID(hcan->Instance)];
++  d.hal_errors |= hcan->ErrorCode;
++  d.callback_ecr = hcan->Instance->ECR;
++  d.callback_psr = hcan->Instance->PSR;
++  RecordErrors(d, d.callback_ecr, d.callback_psr);
+   hcan->ErrorCode = HAL_FDCAN_ERROR_NONE;
+   auto can = STM32CANFD::map[STM32_FDCAN_GetID(hcan->Instance)];
+@@ -942,11 +1172,16 @@
+ extern "C" void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef* hcan, uint32_t RxFifo0ITs)
+ {
+-  UNUSED(RxFifo0ITs);
+-  auto can = STM32CANFD::map[STM32_FDCAN_GetID(hcan->Instance)];
++  const auto bus = STM32_FDCAN_GetID(hcan->Instance);
++  auto can = STM32CANFD::map[bus];
+   if (can)
+   {
++    auto& d = mc02_fdcan_diag[bus];
++    if (RxFifo0ITs & FDCAN_IT_RX_FIFO0_FULL) ++d.fifo0_full;
++    if (RxFifo0ITs & FDCAN_IT_RX_FIFO0_MESSAGE_LOST) ++d.fifo0_lost;
+     while (HAL_FDCAN_GetRxFifoFillLevel(hcan, FDCAN_RX_FIFO0) > 0U)
+     {
++      const auto failures = d.rx_fail;
+       can->ProcessRxInterrupt(FDCAN_RX_FIFO0);
++      if (d.rx_fail != failures) break;  // Avoid spinning on a failed FIFO read.
+     }
+   }
+@@ -955,14 +1190,19 @@
+ extern "C" void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef* hcan, uint32_t RxFifo1ITs)
+ {
+-  UNUSED(RxFifo1ITs);
+-  auto can = STM32CANFD::map[STM32_FDCAN_GetID(hcan->Instance)];
++  const auto bus = STM32_FDCAN_GetID(hcan->Instance);
++  auto can = STM32CANFD::map[bus];
+   if (can)
+   {
++    auto& d = mc02_fdcan_diag[bus];
++    if (RxFifo1ITs & FDCAN_IT_RX_FIFO1_FULL) ++d.fifo1_full;
++    if (RxFifo1ITs & FDCAN_IT_RX_FIFO1_MESSAGE_LOST) ++d.fifo1_lost;
+     while (HAL_FDCAN_GetRxFifoFillLevel(hcan, FDCAN_RX_FIFO1) > 0U)
+     {
++      const auto failures = d.rx_fail;
+       can->ProcessRxInterrupt(FDCAN_RX_FIFO1);
+-    }
+-  }
+-}
+-
+-#endif
++      if (d.rx_fail != failures) break;  // Avoid spinning on a failed FIFO read.
++    }
++  }
++}
++
++#endif

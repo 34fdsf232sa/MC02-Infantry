@@ -210,7 +210,9 @@ bool SendDji200(LibXR::CAN* can, int16_t cur, int esc_id = 2) {
   pack.id = tx_id;
   pack.type = LibXR::CAN::Type::STANDARD;
   pack.dlc = 8;
-  pack.data = drivers::EncodeDjiSingleCurrentFrame(static_cast<std::uint8_t>(esc_id), cur);
+  const drivers::CanPayload payload =
+      drivers::EncodeDjiSingleCurrentFrame(static_cast<std::uint8_t>(esc_id), cur);
+  std::memcpy(pack.data, payload.data(), payload.size());
   return can->AddMessage(pack) == LibXR::ErrorCode::OK;
 }
 
